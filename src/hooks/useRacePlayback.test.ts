@@ -106,7 +106,7 @@ describe('useRacePlayback sequence parser', () => {
     const view = sanitizeStateForClient(res.state, 'p1');
     const steps = parsePlaybackBatch(newLogs, view);
 
-    expect(steps.some((s) => s.kind === 'power' && s.event.racerId === 'leaptoad')).toBe(false);
+    expect(steps.some((s) => s.kind === 'power' && s.event.powerName === '蛙跳越人')).toBe(false);
     expect(steps[0].kind).toBe('dice');
     expect(steps[1]).toMatchObject({ kind: 'move', entryId: 'p1:leaptoad', to: 3, mode: 'hop' });
   });
@@ -184,5 +184,40 @@ describe('useRacePlayback sequence parser', () => {
       'track:前进 3 格',
       'move',
     ]);
+  });
+
+  it('queues trip and stand-up status popups sequentially', () => {
+    const state = setupTwoRacerRace('leaptoad', 'banana');
+    const prev = state.logs.length;
+    // Leaptoad rolls 2 -> passes Banana at #1 -> lands at #3 -> Banana trips Leaptoad
+    const res = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, () => 0.25);
+    const steps = parsePlaybackBatch(
+      res.state.logs.slice(prev),
+      sanitizeStateForClient(res.state, 'p1')
+    );
+
+    const popupNames = steps
+      .filter((s) => s.kind === 'power')
+      .map((s) => (s.kind === 'power' ? s.event.powerName : ''));
+    expect(popupNames).toEqual(['滑倒陷阱', '摔倒！']);
+
+    // Verify stand-up popup parsing directly from stand-up log entry
+    const standSteps = parsePlaybackBatch(
+      [
+        {
+          id: 'stand-1',
+          timestamp: Date.now(),
+          raceNumber: 1,
+          kind: 'info',
+          message: '🤕 🐸 跳跳蛙(玩家A) 摔倒站起，跳过本次主移动！',
+        },
+      ],
+      sanitizeStateForClient(res.state, 'p1')
+    );
+    expect(standSteps).toHaveLength(1);
+    expect(standSteps[0]).toMatchObject({
+      kind: 'power',
+      event: { powerName: '摔倒站起', badgeLabel: '🩹 状态结算 · 起立' },
+    });
   });
 });

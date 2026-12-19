@@ -156,6 +156,31 @@ function parseLogEntryToSteps(
       }
       return steps;
     }
+    if (entry.message.includes('摔倒站起')) {
+      const racer = findRacerByLabel(entry.message, labelMap, false);
+      const player = racer ? view.players.find((p) => p.id === racer.playerId) : null;
+      const baseDef = racer ? RACERS[racer.baseRacerId] : null;
+      steps.push({
+        kind: 'power',
+        event: {
+          id: `${entry.id}-stand`,
+          kind: 'power',
+          racerId: racer?.baseRacerId ?? 'banana',
+          category: 'meta',
+          actorEmoji: baseDef?.emoji ?? '🩹',
+          actorName: baseDef?.zhName ?? '选手',
+          actorPlayerName: player?.name ?? '赛场',
+          actorColor: player?.color ?? '#059669',
+          isMine: Boolean(player && player.id === view.myPlayerId),
+          powerName: '摔倒站起',
+          description: '从摔倒状态恢复站起，本回合跳过主移动！',
+          detailMessage: entry.message,
+          durationMs: 2100,
+          badgeLabel: '🩹 状态结算 · 起立',
+        },
+      });
+      return steps;
+    }
     return steps;
   }
 
@@ -181,7 +206,7 @@ function parseLogEntryToSteps(
           powerName: 'TRIP! 摔倒',
           description: '停在绊倒格的选手会摔倒，跳过下一次主移动！',
           detailMessage: entry.message,
-          durationMs: 1050,
+          durationMs: 2100,
           badgeLabel: '🪨 赛道机关',
         },
       });
@@ -201,7 +226,7 @@ function parseLogEntryToSteps(
           powerName: '星星奖励 +1分',
           description: '停在星星格可获得 1 枚 1 分铜筹码，计入最终总分！',
           detailMessage: entry.message,
-          durationMs: 1050,
+          durationMs: 2100,
           badgeLabel: '⭐ 赛道机关',
         },
       });
@@ -227,7 +252,7 @@ function parseLogEntryToSteps(
             ? `踩中前进箭头格，立即强制前进 ${absDelta} 格！`
             : `踩中后退箭头格，立即强制后退 ${absDelta} 格！`,
           detailMessage: entry.message,
-          durationMs: 1050,
+          durationMs: 2100,
           badgeLabel: isFwd ? '➡️ 赛道机关' : '⬅️ 赛道机关',
         },
       });
@@ -319,7 +344,42 @@ function parseLogEntryToSteps(
           powerName: matchedDef.zhPowerName,
           description: matchedDef.description,
           detailMessage: entry.message,
-          durationMs: 1050,
+          durationMs: 2100,
+        },
+      });
+    }
+
+    // Also emit explicit "摔倒" status popup for skill-caused trips (Banana / Baba Yaga / Rocket Scientist)
+    const bananaVictimMatch = entry.message.match(/超越它的\s*(.+?)\s*摔倒了/);
+    const babaVictimMatch = entry.message.match(/【鸡脚小屋】绊倒了\s*(.+?)！/);
+    const rocketTrip = entry.message.includes('之后将摔倒');
+    if (bananaVictimMatch || babaVictimMatch || rocketTrip) {
+      const victim = bananaVictimMatch
+        ? findRacerByLabel(bananaVictimMatch[1], labelMap, false)
+        : babaVictimMatch
+        ? findRacerByLabel(babaVictimMatch[1], labelMap, false)
+        : actor;
+      const victimPlayer = victim ? view.players.find((p) => p.id === victim.playerId) : null;
+      const victimDef = victim ? RACERS[victim.baseRacerId] : null;
+      steps.push({
+        kind: 'power',
+        event: {
+          id: `${entry.id}-trip`,
+          kind: 'power',
+          racerId: victim?.baseRacerId ?? 'banana',
+          category: 'disrupt',
+          actorEmoji: victimDef?.emoji ?? '🤕',
+          actorName: victimDef?.zhName ?? '选手',
+          actorPlayerName: victimPlayer?.name ?? '赛场',
+          actorColor: victimPlayer?.color ?? '#e11d48',
+          isMine: Boolean(victimPlayer && victimPlayer.id === view.myPlayerId),
+          powerName: '摔倒！',
+          description: '进入摔倒状态，下回合站起并跳过主移动！',
+          detailMessage: `${victimDef?.emoji ?? '🤕'} ${victimDef?.zhName ?? '该选手'}${
+            victimPlayer ? `(${victimPlayer.name})` : ''
+          } 摔倒了！`,
+          durationMs: 2100,
+          badgeLabel: '🤕 状态结算 · 摔倒',
         },
       });
     }
@@ -539,7 +599,7 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
         setDiceOpponentValue(((ev.opponentValue + 3) % 6) + 1);
       }
 
-      const cycleSteps = [0, 55, 110, 165, 225, 290, 355];
+      const cycleSteps = [0, 75, 150, 230, 315, 405, 500, 600];
       cycleSteps.forEach((delay, idx) => {
         schedule(() => {
           setDiceDisplayValue((prev) => 1 + ((Math.floor(Math.random() * 5) + prev) % 6));
@@ -552,13 +612,13 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
       });
 
       const hasMore = queueRef.current.some((s) => s.kind !== 'sync');
-      const holdUntil = hasMore ? 760 : 880;
+      const holdUntil = hasMore ? 1520 : 1760;
 
       schedule(() => {
         setDiceDisplayValue(ev.value);
         if (ev.kind === 'duel') setDiceOpponentValue(ev.opponentValue);
         setOverlayStage('landed');
-      }, 420);
+      }, 700);
 
       schedule(() => {
         setOverlayStage('exiting');
@@ -567,7 +627,7 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
       schedule(() => {
         setActiveOverlay(null);
         runNextStep();
-      }, holdUntil + 140);
+      }, holdUntil + 220);
       return;
     }
 
@@ -575,7 +635,7 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
       const hasMore = queueRef.current.some(
         (s) => s.kind === 'power' || s.kind === 'dice' || s.kind === 'duel'
       );
-      const showMs = hasMore ? 920 : step.event.durationMs;
+      const showMs = hasMore ? 1840 : step.event.durationMs;
       setHoppingEntryId(null);
       setActiveOverlay({ ...step.event, durationMs: showMs });
       setOverlayStage('showing');
@@ -587,7 +647,7 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
       schedule(() => {
         setActiveOverlay(null);
         runNextStep();
-      }, showMs + 140);
+      }, showMs + 220);
       return;
     }
 
