@@ -322,7 +322,6 @@ function enforceHugeBaby(state: GameState, rng: RngFn) {
         'power',
         `${entryLabel(state, baby)} 发动【体型占道】，将 ${entryLabel(state, other)} 挤回第 ${pushPos} 格！`
       );
-      notifyPowerTriggered(state, baby.entryId, rng);
       if (
         pushPos > 0 &&
         pushPos < TRACKS[state.trackSide].length &&
@@ -334,6 +333,9 @@ function enforceHugeBaby(state: GameState, rng: RngFn) {
         state.powerTriggerDepth += 1;
         handleSpaceAndStopInteractions(state, other, prevPos, true, false, rng);
         state.powerTriggerDepth -= 1;
+      }
+      if (!isRaceFinished(state)) {
+        notifyPowerTriggered(state, baby.entryId, rng);
       }
     }
   }
@@ -513,17 +515,17 @@ export function moveRacerSteps(
         'power',
         `🐸 ${entryLabel(state, racer)} 发动【蛙跳越人】，后退时跳过 ${skippedCount} 个占道格抵达第 ${newPos} 格！`
       );
-      if (!opts.skipScoocher) {
-        for (let i = 0; i < skippedCount && !isRaceFinished(state) && state.powerTriggerDepth < 10; i++) {
-          notifyPowerTriggered(state, racer.entryId, rng);
-        }
-      }
     }
     addLog(state, 'info', `${entryLabel(state, racer)} 后退了 ${startPos - newPos} 格（当前第 ${newPos} 格）。`);
     if (newPos > 0) {
       handleSpaceAndStopInteractions(state, racer, startPos, true, false, rng);
     } else {
       enforceHugeBaby(state, rng);
+    }
+    if (isLeaptoad && skippedCount > 0 && !opts.skipScoocher) {
+      for (let i = 0; i < skippedCount && !isRaceFinished(state) && state.powerTriggerDepth < 10; i++) {
+        notifyPowerTriggered(state, racer.entryId, rng);
+      }
     }
     syncCopycatDynamic(state);
     return;
@@ -571,17 +573,13 @@ export function moveRacerSteps(
   }
 
   const finalPos = Math.min(track.length, cursor);
-  if (isLeaptoad && skippedCount > 0) {
+  const leapSkipped = isLeaptoad ? skippedCount : 0;
+  if (leapSkipped > 0) {
     addLog(
       state,
       'power',
-      `🐸 ${entryLabel(state, racer)} 发动【蛙跳越人】，跳过 ${skippedCount} 个占道格抵达第 ${finalPos} 格！`
+      `🐸 ${entryLabel(state, racer)} 发动【蛙跳越人】，跳过 ${leapSkipped} 个占道格抵达第 ${finalPos} 格！`
     );
-    if (!opts.skipScoocher) {
-      for (let i = 0; i < skippedCount && !isRaceFinished(state) && state.powerTriggerDepth < 10; i++) {
-        notifyPowerTriggered(state, racer.entryId, rng);
-      }
-    }
   }
 
   // Identify racers passed during this move (started behind, ended strictly ahead)
@@ -605,6 +603,14 @@ export function moveRacerSteps(
     // Passing powers can still trigger? Usually passing happens before crossing finish,
     // handle Finish first if race ends.
     handleFinishLine(state, racer, rng);
+    if (isRaceFinished(state)) return;
+  }
+
+  // Trigger Scoocher AFTER Leaptoad actually lands at finalPos (once per skipped space)
+  if (leapSkipped > 0 && !opts.skipScoocher) {
+    for (let i = 0; i < leapSkipped && !isRaceFinished(state) && state.powerTriggerDepth < 10; i++) {
+      notifyPowerTriggered(state, racer.entryId, rng);
+    }
     if (isRaceFinished(state)) return;
   }
 
@@ -636,8 +642,10 @@ export function moveRacerSteps(
         'power',
         `🐎 ${entryLabel(state, racer)} 发动【铁蹄猛踹】，将被超越的 ${entryLabel(state, passed)} 踹退 2 格！`
       );
-      if (!opts.skipScoocher) notifyPowerTriggered(state, racer.entryId, rng);
       moveRacerSteps(state, passed.entryId, -2, { isMainMove: false }, rng);
+      if (!opts.skipScoocher && !isRaceFinished(state)) {
+        notifyPowerTriggered(state, racer.entryId, rng);
+      }
     }
     if (
       getEffectivePower(state, passed) === 'banana' &&
@@ -713,8 +721,8 @@ function handleSpaceAndStopInteractions(
       if (isRaceFinished(state) || state.powerTriggerDepth >= 10) break;
       state.powerTriggerDepth += 1;
       addLog(state, 'power', `💘 ${entryLabel(state, rom)} 触发【二人世界】，兴奋前进 2 格！`);
-      notifyPowerTriggered(state, rom.entryId, rng);
       moveRacerSteps(state, rom.entryId, 2, { isMainMove: false }, rng);
+      if (!isRaceFinished(state)) notifyPowerTriggered(state, rom.entryId, rng);
       state.powerTriggerDepth -= 1;
     }
   }
@@ -799,8 +807,8 @@ function resolveDuel(state: GameState, duelist: ActiveRacer, opponent: ActiveRac
     'power',
     `⚔️ ${entryLabel(state, duelist)} 发起决斗！${entryLabel(state, duelist)} 掷出 ${r1} vs ${entryLabel(state, opponent)} 掷出 ${r2} → ${entryLabel(state, winner)} 获胜前进 2 格！`
   );
-  notifyPowerTriggered(state, duelist.entryId, rng);
   moveRacerSteps(state, winner.entryId, 2, { isMainMove: false }, rng);
+  if (!isRaceFinished(state)) notifyPowerTriggered(state, duelist.entryId, rng);
   state.powerTriggerDepth -= 1;
 }
 
@@ -1047,7 +1055,6 @@ function continueBeforeMainMove(state: GameState, entryId: string, rng: RngFn) {
     );
     if (others.length > 0) {
       addLog(state, 'power', `🥳 ${entryLabel(state, active)} 发动【派对引力】，其他选手向其靠拢 1 格！`);
-      notifyPowerTriggered(state, active.entryId, rng);
       for (const other of others) {
         if (isRaceFinished(state)) break;
         if (other.position < active.position) {
@@ -1056,6 +1063,7 @@ function continueBeforeMainMove(state: GameState, entryId: string, rng: RngFn) {
           moveRacerSteps(state, other.entryId, -1, { isMainMove: false }, rng);
         }
       }
+      if (!isRaceFinished(state)) notifyPowerTriggered(state, active.entryId, rng);
       if (isRaceFinished(state)) return;
     }
   }
@@ -1215,8 +1223,8 @@ function resolveFinalMainRoll(state: GameState, active: ActiveRacer, dieRoll: nu
       for (const iw of inchworms) {
         if (isRaceFinished(state)) break;
         addLog(state, 'power', `🐛 ${entryLabel(state, iw)} 借机前进 1 格！`);
-        notifyPowerTriggered(state, iw.entryId, rng);
         moveRacerSteps(state, iw.entryId, 1, { isMainMove: false }, rng);
+        if (!isRaceFinished(state)) notifyPowerTriggered(state, iw.entryId, rng);
       }
       finishTurnAndAdvance(state, rng);
       return;
@@ -1229,8 +1237,8 @@ function resolveFinalMainRoll(state: GameState, active: ActiveRacer, dieRoll: nu
     for (const lk of lackeys) {
       if (isRaceFinished(state)) break;
       addLog(state, 'power', `🎩 ${entryLabel(state, active)} 掷出 6！${entryLabel(state, lk)} 发动【忠犬抢跑】抢先前进 2 格！`);
-      notifyPowerTriggered(state, lk.entryId, rng);
       moveRacerSteps(state, lk.entryId, 2, { isMainMove: false }, rng);
+      if (!isRaceFinished(state)) notifyPowerTriggered(state, lk.entryId, rng);
     }
     if (isRaceFinished(state)) return;
   }
@@ -1245,8 +1253,8 @@ function resolveFinalMainRoll(state: GameState, active: ActiveRacer, dieRoll: nu
       'power',
       `🪨 ${entryLabel(state, active)} 掷出 6！触发【滚石宿命】，滚回起点并失去 1 枚筹码（剩余 ${active.sisyphusChips} 枚）！`
     );
-    notifyPowerTriggered(state, active.entryId, rng);
     warpRacerTo(state, active.entryId, 0, rng);
+    if (!isRaceFinished(state)) notifyPowerTriggered(state, active.entryId, rng);
     finishTurnAndAdvance(state, rng);
     return;
   }
@@ -1323,8 +1331,8 @@ function finishTurnAndAdvance(state: GameState, rng: RngFn) {
           'power',
           `📣 ${entryLabel(state, active)} 本回合净位移仅 ${movedDist} 格，${entryLabel(state, hk)} 触发【幸灾乐祸】前进 2 格！`
         );
-        notifyPowerTriggered(state, hk.entryId, rng);
         moveRacerSteps(state, hk.entryId, 2, { isMainMove: false }, rng);
+        if (!isRaceFinished(state)) notifyPowerTriggered(state, hk.entryId, rng);
       }
     }
   }
@@ -1465,8 +1473,8 @@ export function applyIntent(
         return { state: currentState, error: '只有大长腿在自己回合可放弃掷骰走 5 格。' };
       }
       addLog(state, 'power', `🦵 ${entryLabel(state, active)} 发动【稳健慢跑】，放弃掷骰稳定前进 5 格！`);
-      notifyPowerTriggered(state, active.entryId, rng);
       moveRacerSteps(state, active.entryId, 5, { isMainMove: true }, rng);
+      if (!isRaceFinished(state)) notifyPowerTriggered(state, active.entryId, rng);
       if (!isRaceFinished(state) && state.pendingPrompts.length === 0) {
         finishTurnAndAdvance(state, rng);
       } else if (!isRaceFinished(state) && state.pendingPrompts.length > 0) {
@@ -1635,7 +1643,6 @@ function applyPromptResolution(
       const cheer = state.activeRacers.find((r) => r.entryId === prompt.entryId);
       if (activate && cheer) {
         addLog(state, 'power', `📣 ${entryLabel(state, cheer)} 发动【加油打气】！`);
-        notifyPowerTriggered(state, cheer.entryId, rng);
         const lasts = sortByPriority(
           state,
           prompt.lastPlaceEntryIds
@@ -1649,6 +1656,7 @@ function applyPromptResolution(
         if (!isRaceFinished(state) && cheer.finishedRank === null) {
           moveRacerSteps(state, cheer.entryId, 1, { isMainMove: false }, rng);
         }
+        if (!isRaceFinished(state)) notifyPowerTriggered(state, cheer.entryId, rng);
       }
       return null;
     }
@@ -1664,8 +1672,8 @@ function applyPromptResolution(
             'power',
             `🌀 ${entryLabel(state, hyp)} 发动【催眠召唤】，将 ${entryLabel(state, target)} 传送到第 ${hyp.position} 格！`
           );
-          notifyPowerTriggered(state, hyp.entryId, rng);
           warpRacerTo(state, target.entryId, hyp.position, rng);
+          if (!isRaceFinished(state)) notifyPowerTriggered(state, hyp.entryId, rng);
         }
       }
       return null;
@@ -1680,8 +1688,8 @@ function applyPromptResolution(
           'power',
           `🚲 ${entryLabel(state, tw)} 发动【强势插足】，直接传送到第 ${targetSpace} 格！`
         );
-        notifyPowerTriggered(state, tw.entryId, rng);
         warpRacerTo(state, tw.entryId, targetSpace, rng);
+        if (!isRaceFinished(state)) notifyPowerTriggered(state, tw.entryId, rng);
       }
       return null;
     }
@@ -1701,8 +1709,7 @@ function applyPromptResolution(
           'power',
           `🩴 ${entryLabel(state, ff)} 发动【时空换位】，与 ${entryLabel(state, target)} 互换位置（${posA} ⇄ ${posB}）！`
         );
-        notifyPowerTriggered(state, ff.entryId, rng);
-        // Trigger special track spaces & stop effects for both swapped racers
+        // Trigger special track spaces & stop effects for both swapped racers BEFORE reactive powers (Scoocher)
         if (posB > 0 && posB < TRACKS[state.trackSide].length && state.powerTriggerDepth < 8 && !ff.eliminated && ff.finishedRank === null && !isRaceFinished(state)) {
           state.powerTriggerDepth += 1;
           handleSpaceAndStopInteractions(state, ff, posA, true, false, rng);
@@ -1713,6 +1720,7 @@ function applyPromptResolution(
           handleSpaceAndStopInteractions(state, target, posB, true, false, rng);
           state.powerTriggerDepth -= 1;
         }
+        if (!isRaceFinished(state)) notifyPowerTriggered(state, ff.entryId, rng);
         enforceHugeBaby(state, rng);
         syncCopycatDynamic(state);
         finishTurnAndAdvance(state, rng);
@@ -1735,8 +1743,8 @@ function applyPromptResolution(
           for (const dm of dicemongers) {
             if (isRaceFinished(state)) break;
             addLog(state, 'power', `🎲 ${entryLabel(state, dm)} 触发【改骰交易】，因对手重掷前进 1 格！`);
-            notifyPowerTriggered(state, dm.entryId, rng);
             moveRacerSteps(state, dm.entryId, 1, { isMainMove: false }, rng);
+            if (!isRaceFinished(state)) notifyPowerTriggered(state, dm.entryId, rng);
           }
         }
         if (power === 'magician') {
@@ -1782,8 +1790,9 @@ function applyPromptResolution(
           'power',
           `🐟 ${entryLabel(state, sf)} 发动【吸附搭车】，紧跟着 ${entryLabel(state, leader)} 移动到第 ${dest} 格！`
         );
-        notifyPowerTriggered(state, sf.entryId, rng);
+        // Move Suckerfish FIRST so it shares the destination space when reactive powers (e.g. Scoocher) fire!
         warpRacerTo(state, sf.entryId, dest, rng);
+        notifyPowerTriggered(state, sf.entryId, rng);
       }
       return null;
     }

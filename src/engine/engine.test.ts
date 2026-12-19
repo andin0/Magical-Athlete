@@ -422,6 +422,75 @@ describe('Magical Athlete Core Engine', () => {
     expect(rerolled.activeRacers[1].position).toBe(1);
   });
 
+  it('allows Suckerfish to chain-follow Scoocher after landing on Scoocher space (official loop)', () => {
+    const state = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'skipper' },
+      { playerId: 'p2', racerId: 'suckerfish' },
+      { playerId: 'p3', racerId: 'scoocher' },
+    ]);
+    state.activeRacers[0].position = 7; // skipper
+    state.activeRacers[1].position = 7; // suckerfish
+    state.activeRacers[2].position = 13; // scoocher waiting at #13
+
+    // 1. Skipper rolls 6 -> moves 7 -> 13; prompts Suckerfish to follow to #13
+    const rolled = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, seqRng([d(6)])).state;
+    expect(rolled.pendingPrompts[0]?.type).toBe('SUCKERFISH_FOLLOW');
+    expect(rolled.pendingPrompts[0]).toMatchObject({ targetSpace: 13 });
+
+    // 2. Suckerfish follows to #13 -> Scoocher scooches 13 -> 14 -> MUST prompt Suckerfish again for #14!
+    const followed1 = applyIntent(rolled, 'p2', {
+      type: 'RESOLVE_PROMPT',
+      promptId: rolled.pendingPrompts[0].id,
+      choice: true,
+    }).state;
+    expect(followed1.activeRacers[1].position).toBe(13);
+    expect(followed1.activeRacers[2].position).toBe(14);
+    expect(followed1.pendingPrompts[0]?.type).toBe('SUCKERFISH_FOLLOW');
+    expect(followed1.pendingPrompts[0]).toMatchObject({
+      leaderEntryId: 'p3:scoocher',
+      targetSpace: 14,
+    });
+
+    // 3. Suckerfish follows Scoocher 13 -> 14 -> Scoocher moves 14 -> 15 -> prompts again for #15
+    const followed2 = applyIntent(followed1, 'p2', {
+      type: 'RESOLVE_PROMPT',
+      promptId: followed1.pendingPrompts[0].id,
+      choice: true,
+    }).state;
+    expect(followed2.activeRacers[1].position).toBe(14);
+    expect(followed2.activeRacers[2].position).toBe(15);
+    expect(followed2.pendingPrompts[0]?.type).toBe('SUCKERFISH_FOLLOW');
+  });
+
+  it('resolves skill moves/warps BEFORE triggering Scoocher (and skips Scoocher if race ends)', () => {
+    // 1. Lackey moves onto #2 BEFORE Scoocher logs/moves
+    const sLackey = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'hare' },
+      { playerId: 'p2', racerId: 'lackey' },
+      { playerId: 'p3', racerId: 'scoocher' },
+    ]);
+    sLackey.activeRacers[2].position = 2; // Scoocher at #2
+    const afterLackey = applyIntent(sLackey, 'p1', { type: 'ROLL_DICE' }, seqRng([d(6)])).state;
+    const lackeyMoveIdx = afterLackey.logs.findIndex((l) => l.message.includes('小跟班') && l.message.includes('前进到第 2 格'));
+    const scoocherIdx = afterLackey.logs.findIndex((l) => l.message.includes('顺风蹭步'));
+    expect(lackeyMoveIdx).toBeGreaterThan(-1);
+    expect(scoocherIdx).toBeGreaterThan(lackeyMoveIdx);
+    expect(afterLackey.activeRacers[2].position).toBe(3);
+
+    // 2. Legs winning the race with USE_LEGS_MOVE ends race BEFORE Scoocher triggers
+    const sLegs = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'legs' },
+      { playerId: 'p2', racerId: 'scoocher' },
+      { playerId: 'p3', racerId: 'coach' },
+    ]);
+    sLegs.activeRacers[0].position = 25;
+    sLegs.activeRacers[1].position = 10;
+    sLegs.activeRacers[2].finishedRank = 1;
+    const afterLegs = applyIntent(sLegs, 'p1', { type: 'USE_LEGS_MOVE' }).state;
+    expect(afterLegs.phase).toBe('RACE_END');
+    expect(afterLegs.activeRacers[1].position).toBe(10); // Scoocher did NOT move after race ended!
+  });
+
   it('covers Egg, Twin, Genius, Rocket Scientist, Flip Flop, Blimp, Hare, Gunk, Lackey, Inchworm, Skipper, Heckler, Romantic, Suckerfish, Cheerleader, Hypnotist, Party Animal, Third Wheel, Lovable Loser', () => {
     // 1. Blimp before/after 2nd corner (space 20) & Hare +2 / Hubris skip
     let s1 = setupRacingWithRacers([
