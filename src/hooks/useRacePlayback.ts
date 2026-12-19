@@ -775,14 +775,33 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
         return;
       }
 
+      // Teleport skills (Third Wheel, Hypnotist, Suckerfish, Flip Flop, Sisyphus):
+      // jump straight to destination without passing through intermediate tiles!
+      if (step.mode === 'warp') {
+        const updated = { ...displayPositionsRef.current, [step.entryId]: targetPos };
+        setPositionsSync(updated);
+        setHoppingEntryId(step.entryId);
+        setHopTick((t) => t + 1);
+        const realRacer = latestViewRef.current?.activeRacers.find(
+          (r) => r.entryId === step.entryId
+        );
+        if (realRacer && realRacer.finishedRank !== null && targetPos >= realRacer.position) {
+          const nextRanks = {
+            ...displayFinishedRankRef.current,
+            [step.entryId]: realRacer.finishedRank,
+          };
+          displayFinishedRankRef.current = nextRanks;
+          setDisplayFinishedRank(nextRanks);
+        }
+        schedule(() => {
+          setHoppingEntryId(null);
+          runNextStep();
+        }, 360);
+        return;
+      }
+
       const direction = targetPos > startPos ? 1 : -1;
-      // Fast zip for long warps (e.g. Sisyphus rolling back from #24 -> #0), bouncy hop for normal steps
-      const stepMs =
-        step.mode === 'warp'
-          ? Math.max(45, Math.min(95, Math.round(620 / Math.max(1, distance))))
-          : distance > 8
-          ? 140
-          : 215;
+      const stepMs = distance > 8 ? 140 : 215;
 
       const hopOne = (current: number) => {
         const nextPos = current + direction;

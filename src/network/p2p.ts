@@ -49,7 +49,7 @@ export class GameHost {
       this.state = restoredState;
       this.hostPlayerId = restoredState.players[0]?.id ?? 'p_host';
       for (const p of this.state.players) {
-        p.connected = p.id === this.hostPlayerId;
+        p.connected = p.id === this.hostPlayerId || Boolean(p.isBot);
       }
     } else {
       this.hostPlayerId = 'p_host';

@@ -577,6 +577,86 @@ describe('Magical Athlete Core Engine', () => {
     expect(after.activeRacers[4].position).toBe(13);
   });
 
+  it('skips main move if active racer is tripped during pre-move (e.g. Party Animal pulls Baba Yaga)', () => {
+    const state = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'coach' },
+      { playerId: 'p2', racerId: 'party_animal' },
+      { playerId: 'p3', racerId: 'baba_yaga' },
+    ]);
+    state.activeRacers[0].position = 1;  // coach at #1
+    state.activeRacers[1].position = 12; // party_animal at #12
+    state.activeRacers[2].position = 13; // baba_yaga at #13
+
+    // p1 rolls 1 -> moves to #2 -> p2 (party_animal) turn starts -> pulls baba_yaga onto #12 -> baba_yaga trips party_animal!
+    const after = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, seqRng([d(1)])).state;
+    // Party Animal MUST skip its main move immediately and hand turn to p3 (baba_yaga)!
+    expect(after.activeRacers[1].position).toBe(12);
+    expect(after.turn?.activeEntryId).toBe('p3:baba_yaga');
+    expect(after.logs.some((l) => l.message.includes('摔倒站起'))).toBe(true);
+  });
+
+  it('teleports Third Wheel directly to destination without triggering Banana along the way', () => {
+    const state = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'third_wheel' },
+      { playerId: 'p2', racerId: 'banana' },
+      { playerId: 'p3', racerId: 'coach' },
+      { playerId: 'p4', racerId: 'legs' },
+    ]);
+    state.activeRacers[0].position = 2;  // third_wheel
+    state.activeRacers[1].position = 6;  // banana between start and destination
+    state.activeRacers[2].position = 10; // coach at #10
+    state.activeRacers[3].position = 10; // legs at #10
+
+    // Trigger Third Wheel prompt via warpRacerTo check / direct prompt
+    const s2 = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'coach' },
+      { playerId: 'p2', racerId: 'third_wheel' },
+      { playerId: 'p3', racerId: 'banana' },
+      { playerId: 'p4', racerId: 'legs' },
+    ]);
+    s2.activeRacers[0].position = 10;
+    s2.activeRacers[1].position = 2;
+    s2.activeRacers[2].position = 6;
+    s2.activeRacers[3].position = 10;
+    warpRacerTo(s2, 'p2:third_wheel', 10, seqRng([d(1)]));
+    expect(s2.activeRacers[1].position).toBe(10);
+    expect(s2.activeRacers[1].tripped).toBe(false); // Banana at #6 did NOT trip Third Wheel!
+    expect(s2.logs.some((l) => l.message.includes('滑倒陷阱'))).toBe(false);
+    expect(state.phase).toBe('RACING');
+  });
+
+  it('does not re-trip already-tripped racers (no Baba Yaga / Banana / TRIP! trigger or Scoocher)', () => {
+    const state = setupRacingWithRacers(
+      [
+        { playerId: 'p1', racerId: 'baba_yaga' },
+        { playerId: 'p2', racerId: 'legs' },
+        { playerId: 'p3', racerId: 'scoocher' },
+        { playerId: 'p4', racerId: 'banana' },
+      ],
+      'wild'
+    );
+    state.activeRacers[0].position = 10; // baba_yaga at #10
+    state.activeRacers[1].position = 2;  // legs
+    state.activeRacers[1].tripped = true; // ALREADY tripped!
+    state.activeRacers[2].position = 0;  // scoocher at #0
+    state.activeRacers[3].position = 4;  // banana at #4
+
+    // 1. Warp already-tripped legs onto Baba Yaga (#10) -> NO trigger, NO Scoocher!
+    warpRacerTo(state, 'p2:legs', 10, seqRng([d(1)]));
+    expect(state.logs.some((l) => l.message.includes('鸡脚小屋'))).toBe(false);
+    expect(state.activeRacers[2].position).toBe(0);
+
+    // 2. Warp already-tripped legs onto TRIP! space (#5) -> NO duplicate trip log!
+    warpRacerTo(state, 'p2:legs', 5, seqRng([d(1)]));
+    expect(state.logs.some((l) => l.message.includes('绊倒岩石'))).toBe(false);
+
+    // 3. Move already-tripped legs forward past Banana (#4) -> NO Banana trigger, NO Scoocher!
+    state.activeRacers[1].position = 2;
+    moveRacerSteps(state, 'p2:legs', 4, { isMainMove: false }, seqRng([d(1)]));
+    expect(state.logs.some((l) => l.message.includes('滑倒陷阱'))).toBe(false);
+    expect(state.activeRacers[2].position).toBe(0);
+  });
+
   it('covers Egg, Twin, Genius, Rocket Scientist, Flip Flop, Blimp, Hare, Gunk, Lackey, Inchworm, Skipper, Heckler, Romantic, Suckerfish, Cheerleader, Hypnotist, Party Animal, Third Wheel, Lovable Loser', () => {
     // 1. Blimp before/after 2nd corner (space 20) & Hare +2 / Hubris skip
     let s1 = setupRacingWithRacers([

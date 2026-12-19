@@ -667,7 +667,8 @@ export function moveRacerSteps(
     if (
       getEffectivePower(state, passed) === 'banana' &&
       !racer.eliminated &&
-      racer.finishedRank === null
+      racer.finishedRank === null &&
+      !racer.tripped
     ) {
       racer.tripped = true;
       addLog(
@@ -706,8 +707,10 @@ function handleSpaceAndStopInteractions(
   if (allowTrackSpace) {
     const space = track.spaces[mover.position];
     if (space?.effect === 'trip') {
-      mover.tripped = true;
-      addLog(state, 'track', `🪨 ${entryLabel(state, mover)} 踩到绊倒岩石，摔倒了（跳过下次主移动）！`);
+      if (!mover.tripped) {
+        mover.tripped = true;
+        addLog(state, 'track', `🪨 ${entryLabel(state, mover)} 踩到绊倒岩石，摔倒了（跳过下次主移动）！`);
+      }
     } else if (space?.effect === 'star') {
       awardBronze1(state, mover.playerId, 1);
       addLog(state, 'track', `⭐ ${entryLabel(state, mover)} 停在星星格，获得 1 枚铜筹码（+1 分）！`);
@@ -774,7 +777,7 @@ function handleSpaceAndStopInteractions(
   // 4. Baba Yaga (if mover is Baba Yaga -> trip others; if any other is Baba Yaga -> trip mover)
   if (moverPower === 'baba_yaga' && currentOthers.length > 0) {
     for (const target of currentOthers) {
-      if (!target.eliminated) {
+      if (!target.eliminated && !target.tripped) {
         target.tripped = true;
         addLog(state, 'power', `🏚️ ${entryLabel(state, mover)} 的【鸡脚小屋】绊倒了 ${entryLabel(state, target)}！`);
         notifyPowerTriggered(state, mover.entryId, rng);
@@ -782,7 +785,7 @@ function handleSpaceAndStopInteractions(
     }
   } else {
     for (const other of currentOthers) {
-      if (!other.eliminated && getEffectivePower(state, other) === 'baba_yaga') {
+      if (!other.eliminated && !mover.tripped && getEffectivePower(state, other) === 'baba_yaga') {
         mover.tripped = true;
         addLog(state, 'power', `🏚️ ${entryLabel(state, other)} 的【鸡脚小屋】绊倒了 ${entryLabel(state, mover)}！`);
         notifyPowerTriggered(state, other.entryId, rng);
@@ -1168,6 +1171,16 @@ function continueBeforeMainMove(state: GameState, entryId: string, rng: RngFn) {
     }
   }
 
+  // If a pre-move effect (e.g. Party Animal pulling Baba Yaga, Hypnotist summoning Baba Yaga,
+  // or Third Wheel warping onto TRIP!) tripped the active racer during this turn,
+  // immediately stand up and skip THIS turn's main move!
+  if (active.tripped) {
+    active.tripped = false;
+    addLog(state, 'info', `🤕 ${entryLabel(state, active)} 摔倒站起，跳过本次主移动！`);
+    finishTurnAndAdvance(state, rng);
+    return;
+  }
+
   // Genius prediction prompt before roll
   if (power === 'genius' && !state.turn.preMoveDone.geniusAsked) {
     state.turn.preMoveDone.geniusAsked = true;
@@ -1182,7 +1195,13 @@ function continueBeforeMainMove(state: GameState, entryId: string, rng: RngFn) {
     return;
   }
 
-  // If Suckerfish prompt wasn't flushed yet, keep waiting; otherwise ready to roll!
+  // If a pre-move pull/move queued a Suckerfish prompt, resolve it before entering AWAIT_ROLL
+  if (state.pendingPrompts.length > 0) {
+    state.turn.subPhase = 'RESOLVING_PROMPT';
+    state.continuation = { type: 'CONTINUE_BEFORE_MAIN_MOVE', entryId: active.entryId };
+    return;
+  }
+
   state.turn.subPhase = 'AWAIT_ROLL';
   state.continuation = null;
 }
