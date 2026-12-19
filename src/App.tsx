@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, Copy, Check, LogOut, AlertCircle, X } from 'lucide-react';
+import { getBotThinkDelayMs, getNextBotAction } from './engine/bot';
 import {
   addOrReconnectPlayer,
   applyIntent,
@@ -190,29 +191,62 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleStartLocalSandbox = (playerCount: number) => {
+  const handleStartLocalSandbox = (playerCount: number, botCount = 0) => {
     hostRef.current?.destroy();
     clientRef.current?.destroy();
 
     let st = createInitialState('LOCAL', {
       id: 'p1',
-      name: '玩家 1',
+      name: botCount > 0 ? '我' : '玩家 1',
       clientToken: 'local_1',
     });
-    for (let i = 2; i <= playerCount; i++) {
+    const humanCount = Math.max(1, playerCount - botCount);
+    for (let i = 2; i <= humanCount; i++) {
       st = addOrReconnectPlayer(st, {
         id: `p${i}`,
         name: `玩家 ${i}`,
         clientToken: `local_${i}`,
       }).state;
     }
+    for (let b = 0; b < botCount; b++) {
+      const added = applyIntent(st, 'p1', { type: 'ADD_BOT' });
+      if (!added.error) st = added.state;
+    }
 
     setLocalState(st);
     setLocalSeatId('p1');
     setView(sanitizeStateForClient(st, 'p1'));
-    setStatusText(`本地同屏模式 (${playerCount} 人)`);
+    setStatusText(
+      botCount > 0
+        ? `本地人机模式 (${humanCount} 人类 + ${botCount} 人机)`
+        : `本地同屏模式 (${playerCount} 人)`
+    );
     setMode('local');
   };
+
+  // Automatic bot turn scheduler for local mode
+  useEffect(() => {
+    if (mode !== 'local' || !localState) return;
+    const action = getNextBotAction(localState);
+    if (!action) return;
+
+    const timer = window.setTimeout(() => {
+      setLocalState((cur) => {
+        if (!cur) return cur;
+        const latest = getNextBotAction(cur);
+        if (!latest) return cur;
+        const res = applyIntent(cur, latest.playerId, latest.intent);
+        if (res.error) return cur;
+        const nextPreview = sanitizeStateForClient(res.state, 'p1');
+        const nextActor = getSmartLocalActor(nextPreview, 'p1');
+        setLocalSeatId(nextActor);
+        setView(sanitizeStateForClient(res.state, nextActor));
+        return res.state;
+      });
+    }, getBotThinkDelayMs(localState));
+
+    return () => window.clearTimeout(timer);
+  }, [mode, localState]);
 
   const handleLeave = () => {
     const activeRoom = view?.roomId;
@@ -242,6 +276,8 @@ export function App() {
       const currentView = sanitizeStateForClient(localState, localSeatId);
       const actorId =
         intent.type === 'START_GAME' ||
+        intent.type === 'ADD_BOT' ||
+        intent.type === 'REMOVE_BOT' ||
         intent.type === 'NEXT_RACE' ||
         intent.type === 'RESTART_GAME' ||
         intent.type === 'FORCE_SKIP_PROMPT'
@@ -261,10 +297,17 @@ export function App() {
     }
   };
 
-  // Keep local view synced if user clicks a seat manually in local mode
+  // Keep local view synced to current human seat (never let human act during a bot's thinking delay!)
+  const smartActor = mode === 'local' && view ? getSmartLocalActor(view, localSeatId) : null;
+  const smartActorIsBot =
+    mode === 'local' && view
+      ? Boolean(view.players.find((p) => p.id === smartActor)?.isBot)
+      : false;
   const activeControlPlayerId =
     mode === 'local' && view
-      ? getSmartLocalActor(view, localSeatId)
+      ? smartActorIsBot
+        ? view.players.find((p) => !p.isBot)?.id ?? null
+        : smartActor
       : view?.myPlayerId ?? null;
 
   const displayedView =

@@ -1416,6 +1416,42 @@ export function applyIntent(
   }
 
   switch (intent.type) {
+    case 'ADD_BOT': {
+      if (!player.isHost) return { state: currentState, error: '只有房主可以添加人机。' };
+      if (state.phase !== 'LOBBY') return { state: currentState, error: '只能在等待大厅添加人机。' };
+      if (state.players.length >= 6) return { state: currentState, error: '房间人数已满（最多 6 人）。' };
+      const botNumber = state.players.filter((p) => p.isBot).length + 1;
+      const existingNames = new Set(state.players.map((p) => p.name));
+      let idx = botNumber;
+      while (existingNames.has(`🤖 人机 ${idx}`)) idx += 1;
+      const botId = nextId('bot');
+      const color = PLAYER_COLORS[state.players.length % PLAYER_COLORS.length];
+      state.players.push({
+        id: botId,
+        name: `🤖 人机 ${idx}`,
+        color,
+        isHost: false,
+        isBot: true,
+        connected: true,
+        clientToken: `bot_tok_${botId}`,
+        roster: [],
+        usedRacers: [],
+        chips: { gold: [], silver: [], bronze1: 0, bronze3: 0 },
+      });
+      addLog(state, 'system', `🤖 人机 ${idx} 加入了房间。`);
+      return { state };
+    }
+
+    case 'REMOVE_BOT': {
+      if (!player.isHost) return { state: currentState, error: '只有房主可以移除人机。' };
+      if (state.phase !== 'LOBBY') return { state: currentState, error: '只能在等待大厅移除人机。' };
+      const targetIdx = state.players.findIndex((p) => p.id === intent.playerId && p.isBot);
+      if (targetIdx === -1) return { state: currentState, error: '未找到该人机玩家。' };
+      const [removed] = state.players.splice(targetIdx, 1);
+      addLog(state, 'system', `${removed.name} 已被移出房间。`);
+      return { state };
+    }
+
     case 'START_GAME': {
       if (!player.isHost) return { state: currentState, error: '只有房主可以开始游戏。' };
       if (state.phase !== 'LOBBY') return { state: currentState, error: '当前不在大厅阶段。' };

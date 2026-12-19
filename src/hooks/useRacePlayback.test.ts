@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addOrReconnectPlayer, applyIntent, createInitialState, sanitizeStateForClient } from '../engine/engine';
+import { RACERS } from '../engine/racers';
 import type { GameState } from '../engine/types';
 import { parsePlaybackBatch } from './useRacePlayback';
 
@@ -209,7 +210,7 @@ describe('useRacePlayback sequence parser', () => {
           timestamp: Date.now(),
           raceNumber: 1,
           kind: 'info',
-          message: '🤕 🐸 跳跳蛙(玩家A) 摔倒站起，跳过本次主移动！',
+          message: `🤕 ${RACERS.leaptoad.emoji} ${RACERS.leaptoad.zhName}(玩家A) 摔倒站起，跳过本次主移动！`,
         },
       ],
       sanitizeStateForClient(res.state, 'p1')

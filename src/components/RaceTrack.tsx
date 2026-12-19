@@ -321,7 +321,7 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
               className="grid gap-[3px] bg-white"
               style={{
                 gridTemplateColumns: 'repeat(13, minmax(0, 1fr))',
-                gridTemplateRows: '82px 86px 86px 86px 82px',
+                gridTemplateRows: '90px 92px 92px 92px 90px',
               }}
             >
               {/* All 31 Spaces (#0..#30) */}
@@ -359,12 +359,13 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
                         >
                           1st
                         </span>
-                        <div className="flex flex-wrap justify-center gap-0.5 mt-1">
+                        <div className="flex flex-wrap justify-center items-center gap-0.5 mt-1">
                           {firstPlace.map((r) => (
                             <TrackToken
                               key={`${r.entryId}-${getShownPos(r)}-${hoppingEntryId === r.entryId ? hopTick : 0}`}
                               racer={r}
                               view={view}
+                              sizeTier={getTokenSizeTier(firstPlace.length)}
                               isTurn={false}
                               isSelected={r.entryId === selectedEntryId}
                               isHopping={hoppingEntryId === r.entryId}
@@ -379,12 +380,13 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
                         <span className="text-[10px] font-black text-slate-950 bg-white/90 px-1.5 py-0.5 rounded-full leading-none border border-slate-900">
                           2nd
                         </span>
-                        <div className="flex flex-wrap justify-center gap-0.5 mt-1">
+                        <div className="flex flex-wrap justify-center items-center gap-0.5 mt-1">
                           {[...secondPlace, ...otherFinishers].map((r) => (
                             <TrackToken
                               key={`${r.entryId}-${getShownPos(r)}-${hoppingEntryId === r.entryId ? hopTick : 0}`}
                               racer={r}
                               view={view}
+                              sizeTier={getTokenSizeTier(secondPlace.length + otherFinishers.length)}
                               isTurn={false}
                               isSelected={r.entryId === selectedEntryId}
                               isHopping={hoppingEntryId === r.entryId}
@@ -457,16 +459,22 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
 
                     {/* Racer Tokens */}
                     <div
-                      className={`relative z-20 flex flex-wrap items-center justify-center gap-0.5 mt-auto ${
-                        isStart ? 'pr-2 pb-0.5 pt-1' : ''
-                      }`}
+                      className={`relative z-20 flex-1 place-items-center place-content-center ${
+                        occupants.length === 4
+                          ? 'grid grid-cols-2 gap-[3px]'
+                          : occupants.length >= 5
+                          ? 'grid grid-cols-3 gap-[2px]'
+                          : occupants.length === 3
+                          ? 'flex flex-wrap items-center justify-center content-center gap-[3px]'
+                          : 'flex flex-wrap items-center justify-center content-center gap-1'
+                      } ${isStart ? 'pr-2 pt-0.5' : ''}`}
                     >
                       {occupants.map((r) => (
                         <TrackToken
                           key={`${r.entryId}-${getShownPos(r)}-${hoppingEntryId === r.entryId ? hopTick : 0}`}
                           racer={r}
                           view={view}
-                          compact={occupants.length >= 3}
+                          sizeTier={getTokenSizeTier(occupants.length)}
                           isTurn={r.entryId === activeEntryId && view.phase === 'RACING'}
                           isSelected={r.entryId === selectedEntryId}
                           isHopping={hoppingEntryId === r.entryId}
@@ -718,13 +726,33 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
   );
 };
 
+type TokenSizeTier = 'single' | 'duo' | 'quad' | 'crowd';
+
+function getTokenSizeTier(count: number): TokenSizeTier {
+  if (count <= 1) return 'single';
+  if (count === 2) return 'duo';
+  if (count <= 4) return 'quad';
+  return 'crowd';
+}
+
+const TOKEN_SIZE_CLASSES: Record<TokenSizeTier, string> = {
+  // Single racer fills ~1/4+ of tile cleanly with bold readable avatar
+  single: 'w-12 h-12 text-[26px] border-[3px]',
+  // 2 racers sit side-by-side cleanly
+  duo: 'w-9 h-9 lg:w-10 lg:h-10 text-lg lg:text-xl border-[2.5px]',
+  // 3-4 racers form a crisp 2x2 with zero overlap
+  quad: 'w-7 h-7 lg:w-8 lg:h-8 text-[15px] lg:text-[17px] border-2',
+  // 5-6 racers shrink slightly into a crisp 3x2 so all 6 fit without overlapping
+  crowd: 'w-[22px] h-[22px] lg:w-[25px] lg:h-[25px] text-[12px] lg:text-[14px] border-2',
+};
+
 interface TrackTokenProps {
   racer: ActiveRacer;
   view: ClientGameView;
   isTurn: boolean;
   isSelected: boolean;
   isHopping?: boolean;
-  compact?: boolean;
+  sizeTier?: TokenSizeTier;
   onClick: () => void;
 }
 
@@ -734,7 +762,7 @@ const TrackToken: React.FC<TrackTokenProps> = ({
   isTurn,
   isSelected,
   isHopping = false,
-  compact,
+  sizeTier = 'single',
   onClick,
 }) => {
   const player = view.players.find((p) => p.id === racer.playerId);
@@ -747,22 +775,28 @@ const TrackToken: React.FC<TrackTokenProps> = ({
       title={`${def.zhName} (${player?.name})`}
       className={`${
         isHopping ? 'animate-token-hop z-40' : 'animate-token-land'
-      } relative flex items-center justify-center rounded-full bg-white shadow-[0_2px_0_rgba(15,23,42,0.7)] border-2 transition cursor-pointer ${
-        compact ? 'w-[22px] h-[22px] text-[11px]' : 'w-7 h-7 text-sm'
+      } relative flex items-center justify-center rounded-full bg-white shadow-[0_2px_0_rgba(15,23,42,0.72)] transition cursor-pointer shrink-0 ${
+        TOKEN_SIZE_CLASSES[sizeTier]
       } ${
         isHopping
           ? 'ring-2 ring-white scale-115'
           : isTurn
-          ? 'ring-2 ring-yellow-300 scale-115 z-30 animate-bounce-subtle'
+          ? 'ring-2 ring-yellow-300 scale-105 z-30 animate-bounce-subtle'
           : isSelected
-          ? 'ring-2 ring-sky-300 scale-115 z-30'
-          : 'hover:scale-115 hover:z-30'
+          ? 'ring-2 ring-sky-300 scale-110 z-30'
+          : 'hover:scale-110 hover:z-30'
       } ${racer.tripped ? 'rotate-12 opacity-80' : ''}`}
       style={{ borderColor: player?.color ?? '#475569' }}
     >
       <span className="leading-none">{def.emoji}</span>
       {racer.tripped && (
-        <span className="absolute -top-1.5 -right-1.5 text-[9px] leading-none">🤕</span>
+        <span
+          className={`absolute -top-1.5 -right-1.5 leading-none ${
+            sizeTier === 'single' ? 'text-[12px]' : 'text-[9px]'
+          }`}
+        >
+          🤕
+        </span>
       )}
     </button>
   );

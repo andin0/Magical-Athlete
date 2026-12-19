@@ -13,7 +13,7 @@ interface LobbyProps {
   onDismissResume?: () => void;
   onCreateHost: (name: string, turn?: IceServerConfig) => void;
   onJoinRoom: (roomCode: string, name: string, turn?: IceServerConfig) => void;
-  onStartLocalSandbox: (playerCount: number) => void;
+  onStartLocalSandbox: (playerCount: number, botCount?: number) => void;
   onSendIntent: (intent: GameIntent) => void;
   onLeave: () => void;
 }
@@ -210,13 +210,22 @@ export const Lobby: React.FC<LobbyProps> = ({
                   ))}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => onStartLocalSandbox(localCount)}
-                className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow transition cursor-pointer"
-              >
-                立即本地开试 ({localCount}人)
-              </button>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => onStartLocalSandbox(localCount, localCount - 1)}
+                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow transition cursor-pointer"
+                >
+                  🤖 单人打人机 ({localCount - 1} AI)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onStartLocalSandbox(localCount, 0)}
+                  className="w-full py-2 px-4 rounded-xl bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs transition cursor-pointer"
+                >
+                  本地同屏试玩 ({localCount}人)
+                </button>
+              </div>
             </div>
           </div>
 
@@ -312,8 +321,19 @@ export const Lobby: React.FC<LobbyProps> = ({
 
         {/* Players List */}
         <div className="mb-6">
-          <div className="text-xs font-bold text-slate-700 mb-2">
-            已加入玩家 ({view.players.length} / 6)
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <div className="text-xs font-bold text-slate-700">
+              已加入玩家 ({view.players.length} / 6)
+            </div>
+            {isHost && view.players.length < 6 && (
+              <button
+                type="button"
+                onClick={() => onSendIntent({ type: 'ADD_BOT' })}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-300 text-xs font-bold transition cursor-pointer"
+              >
+                + 添加人机
+              </button>
+            )}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {view.players.map((p) => (
@@ -321,23 +341,37 @@ export const Lobby: React.FC<LobbyProps> = ({
                 key={p.id}
                 className="flex items-center justify-between p-3 rounded-xl border-2 border-slate-100 bg-slate-50"
               >
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <span
                     className="w-4 h-4 rounded-full shrink-0 border border-black/15"
                     style={{ backgroundColor: p.color }}
                   />
-                  <span className="font-bold text-sm text-slate-900">{p.name}</span>
+                  <span className="font-bold text-sm text-slate-900 truncate">{p.name}</span>
                   {p.isHost && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold">
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold shrink-0">
                       房主
                     </span>
                   )}
+                  {p.isBot && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold shrink-0">
+                      AI
+                    </span>
+                  )}
                   {p.id === view.myPlayerId && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-200 text-sky-900 font-bold">
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-200 text-sky-900 font-bold shrink-0">
                       我
                     </span>
                   )}
                 </div>
+                {isHost && p.isBot && (
+                  <button
+                    type="button"
+                    onClick={() => onSendIntent({ type: 'REMOVE_BOT', playerId: p.id })}
+                    className="text-xs px-2 py-0.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold cursor-pointer shrink-0"
+                  >
+                    移除
+                  </button>
+                )}
                 <span className={`text-xs font-semibold ${p.connected ? 'text-emerald-600' : 'text-rose-500'}`}>
                   {p.connected ? '● 在线' : '○ 离线'}
                 </span>

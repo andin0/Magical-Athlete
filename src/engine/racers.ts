@@ -74,7 +74,7 @@ export const RACERS: Record<RacerId, RacerDefinition> = {
   cheerleader: {
     id: 'cheerleader',
     name: 'Cheerleader',
-    zhName: '拉拉队员',
+    zhName: '拉拉队长',
     powerName: 'Rah Rah',
     zhPowerName: '加油打气',
     description: '主移动前，你可以让所有最后一名选手前进 2 格；若这么做，你前进 1 格。',
@@ -126,7 +126,7 @@ export const RACERS: Record<RacerId, RacerDefinition> = {
   egg: {
     id: 'egg',
     name: 'Egg',
-    zhName: '神秘蛋',
+    zhName: '蛋蛋',
     powerName: 'Scramble',
     zhPowerName: '破壳孵化',
     description: '赛前从剩余牌库抽 3 张角色卡，选择其中 1 张并获得其全部技能。',
@@ -159,7 +159,7 @@ export const RACERS: Record<RacerId, RacerDefinition> = {
   gunk: {
     id: 'gunk',
     name: 'Gunk',
-    zhName: '粘液怪',
+    zhName: '黏糊怪',
     powerName: "Goop 'Em",
     zhPowerName: '黏糊减速',
     description: '其他所有选手的主移动 -1。',
@@ -169,7 +169,7 @@ export const RACERS: Record<RacerId, RacerDefinition> = {
   hare: {
     id: 'hare',
     name: 'Hare',
-    zhName: '骄傲兔',
+    zhName: '野兔',
     powerName: 'Hubris',
     zhPowerName: '龟兔赛跑',
     description: '我的主移动 +2；但回合开始时若我独自领先第一名，则跳过本次主移动。',
@@ -220,7 +220,7 @@ export const RACERS: Record<RacerId, RacerDefinition> = {
   lackey: {
     id: 'lackey',
     name: 'Lackey',
-    zhName: '小跟班',
+    zhName: '狗腿子',
     powerName: 'Very Good Sire',
     zhPowerName: '忠犬抢跑',
     description: '每当其他选手主移动掷出 6 时，在对方移动之前我先前进 2 格。',
@@ -251,7 +251,7 @@ export const RACERS: Record<RacerId, RacerDefinition> = {
   lovable_loser: {
     id: 'lovable_loser',
     name: 'Lovable Loser',
-    zhName: '可爱败者',
+    zhName: '小可怜',
     powerName: "D'Aww",
     zhPowerName: '垫底低保',
     description: '主移动前，若我独自处于最后一名，我获得 1 枚 1 分铜筹码。',
@@ -282,7 +282,7 @@ export const RACERS: Record<RacerId, RacerDefinition> = {
   mouth: {
     id: 'mouth',
     name: 'M.O.U.T.H.',
-    zhName: '巨口怪',
+    zhName: '大嘴',
     powerName: 'Chomp',
     zhPowerName: '一口吞掉',
     description: '当我停在恰好只有 1 名其他选手的格子上时（非起点），将该选手直接淘汰出本场比赛。',
@@ -292,7 +292,7 @@ export const RACERS: Record<RacerId, RacerDefinition> = {
   party_animal: {
     id: 'party_animal',
     name: 'Party Animal',
-    zhName: '派对狂',
+    zhName: '派对动物',
     powerName: 'Animal Magnetism',
     zhPowerName: '派对引力',
     description: '主移动前，其他所有选手向我的方向移动 1 格；我所在格子每有 1 名其他选手，主移动 +1。',
@@ -323,7 +323,7 @@ export const RACERS: Record<RacerId, RacerDefinition> = {
   scoocher: {
     id: 'scoocher',
     name: 'Scoocher',
-    zhName: '蹭步怪',
+    zhName: '蹭蹭车',
     powerName: 'Scooch Scooch',
     zhPowerName: '顺风蹭步',
     description: '每当其他选手的技能发动时，我前进 1 格。',
@@ -353,7 +353,7 @@ export const RACERS: Record<RacerId, RacerDefinition> = {
   stickler: {
     id: 'stickler',
     name: 'Stickler',
-    zhName: '规则狂',
+    zhName: '较真狂',
     powerName: 'Actually...',
     zhPowerName: '卡线执法',
     description: '其他选手必须以刚好精准的步数跨过终点线；若步数超出终点，则本次不移动。',
@@ -374,7 +374,7 @@ export const RACERS: Record<RacerId, RacerDefinition> = {
   third_wheel: {
     id: 'third_wheel',
     name: 'Third Wheel',
-    zhName: '电灯泡',
+    zhName: '第三者',
     powerName: 'Roll Through',
     zhPowerName: '强势插足',
     description: '主移动前，我可传送到任意一个恰好有 2 名选手的格子上。',

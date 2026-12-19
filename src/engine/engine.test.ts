@@ -9,6 +9,7 @@ import {
   sanitizeStateForClient,
   warpRacerTo,
 } from './engine';
+import { RACERS } from './racers';
 import type { GameState, RacerId } from './types';
 
 function seqRng(values: number[]): () => number {
@@ -471,7 +472,9 @@ describe('Magical Athlete Core Engine', () => {
     ]);
     sLackey.activeRacers[2].position = 2; // Scoocher at #2
     const afterLackey = applyIntent(sLackey, 'p1', { type: 'ROLL_DICE' }, seqRng([d(6)])).state;
-    const lackeyMoveIdx = afterLackey.logs.findIndex((l) => l.message.includes('小跟班') && l.message.includes('前进到第 2 格'));
+    const lackeyMoveIdx = afterLackey.logs.findIndex(
+      (l) => l.message.includes(RACERS.lackey.zhName) && l.message.includes('前进到第 2 格')
+    );
     const scoocherIdx = afterLackey.logs.findIndex((l) => l.message.includes('顺风蹭步'));
     expect(lackeyMoveIdx).toBeGreaterThan(-1);
     expect(scoocherIdx).toBeGreaterThan(lackeyMoveIdx);
@@ -555,13 +558,13 @@ describe('Magical Athlete Core Engine', () => {
     const pullOrder = after.logs
       .filter((l) => l.kind === 'info' && l.message.includes('后退了'))
       .map((l) =>
-        l.message.includes('香蕉皮')
+        l.message.includes(RACERS.banana.zhName)
           ? 'banana'
-          : l.message.includes('老船长')
+          : l.message.includes(RACERS.skipper.zhName)
           ? 'skipper'
-          : l.message.includes('跳跳蛙')
+          : l.message.includes(RACERS.leaptoad.zhName)
           ? 'leaptoad'
-          : l.message.includes('教练')
+          : l.message.includes(RACERS.coach.zhName)
           ? 'coach'
           : l.message
       );

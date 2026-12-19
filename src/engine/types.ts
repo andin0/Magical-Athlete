@@ -85,6 +85,7 @@ export interface Player {
   name: string;
   color: string;
   isHost: boolean;
+  isBot?: boolean;
   connected: boolean;
   clientToken: string;
   roster: RacerId[];
@@ -288,6 +289,8 @@ export interface ClientGameView extends Omit<GameState, 'blindPicks' | 'unusedDe
 
 export type GameIntent =
   | { type: 'START_GAME'; settings?: Partial<GameSettings> }
+  | { type: 'ADD_BOT' }
+  | { type: 'REMOVE_BOT'; playerId: string }
   | { type: 'DRAFT_PICK'; racerId: RacerId }
   | { type: 'BLIND_PICK'; racerIds: RacerId[] }
   | { type: 'ROLL_DICE' }

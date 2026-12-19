@@ -1,4 +1,5 @@
 import Peer, { type DataConnection } from 'peerjs';
+import { getBotThinkDelayMs, getNextBotAction } from '../engine/bot';
 import {
   addOrReconnectPlayer,
   applyIntent,
@@ -31,6 +32,7 @@ export class GameHost {
   private destroyed = false;
   private idRetryCount = 0;
   private retryTimer: number | null = null;
+  private botTimer: number | null = null;
   private customTurn?: IceServerConfig;
 
   constructor(
@@ -92,6 +94,7 @@ export class GameHost {
       this.callbacks.onStatusChange('ready', `房间已就绪：${this.state.roomId}`);
       this.persist();
       this.emitHostView();
+      this.scheduleBotAction();
     });
 
     peer.on('connection', (conn) => {
@@ -211,6 +214,26 @@ export class GameHost {
     this.state = res.state;
     this.persist();
     this.broadcastState();
+    this.scheduleBotAction();
+  }
+
+  private scheduleBotAction() {
+    if (this.destroyed) return;
+    if (this.botTimer !== null) {
+      clearTimeout(this.botTimer);
+      this.botTimer = null;
+    }
+    const action = getNextBotAction(this.state);
+    if (!action) return;
+
+    const delay = getBotThinkDelayMs(this.state);
+    this.botTimer = window.setTimeout(() => {
+      this.botTimer = null;
+      if (this.destroyed) return;
+      const latest = getNextBotAction(this.state);
+      if (!latest) return;
+      this.dispatchIntent(latest.playerId, latest.intent);
+    }, delay);
   }
 
   private emitHostView() {
@@ -242,6 +265,10 @@ export class GameHost {
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
+    }
+    if (this.botTimer !== null) {
+      clearTimeout(this.botTimer);
+      this.botTimer = null;
     }
     for (const { conn } of this.connections.values()) {
       try {
