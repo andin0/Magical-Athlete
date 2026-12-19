@@ -47,7 +47,16 @@ export type ActiveOverlay = DiceOverlayEvent | DuelOverlayEvent | PowerOverlayEv
 export type PlaybackStep =
   | { kind: 'dice'; event: DiceOverlayEvent }
   | { kind: 'duel'; event: DuelOverlayEvent }
-  | { kind: 'power'; event: PowerOverlayEvent }
+  | {
+      kind: 'power';
+      event: PowerOverlayEvent;
+      /** Visual state mutation applied ONLY AFTER this popup finishes closing */
+      effectAfter?: {
+        setTripped?: { entryId: string; value: boolean };
+        setEliminated?: { entryId: string; value: boolean };
+        setFinishedRank?: { entryId: string; value: number };
+      };
+    }
   | { kind: 'move'; id: string; entryId: string; to: number; mode: 'hop' | 'warp' }
   | { kind: 'sync'; id: string };
 
@@ -178,6 +187,7 @@ function parseLogEntryToSteps(
           durationMs: 2100,
           badgeLabel: '🩹 状态结算 · 起立',
         },
+        effectAfter: racer ? { setTripped: { entryId: racer.entryId, value: false } } : undefined,
       });
       return steps;
     }
@@ -209,6 +219,7 @@ function parseLogEntryToSteps(
           durationMs: 2100,
           badgeLabel: '🪨 赛道机关',
         },
+        effectAfter: actor ? { setTripped: { entryId: actor.entryId, value: true } } : undefined,
       });
     } else if (entry.message.includes('星星格')) {
       steps.push({
@@ -329,6 +340,16 @@ function parseLogEntryToSteps(
     if (matchedDef && !SILENT_POWER_IDS.has(matchedDef.id)) {
       const player = actor ? view.players.find((p) => p.id === actor!.playerId) : null;
       const baseDef = actor ? RACERS[actor.baseRacerId] : matchedDef;
+
+      let effectAfter: Extract<PlaybackStep, { kind: 'power' }>['effectAfter'];
+      if (entry.message.includes('吃出本场比赛')) {
+        const victimMatch = entry.message.match(/把\s*(.+?)\s*吃出本场比赛/);
+        const victim = victimMatch ? findRacerByLabel(victimMatch[1], labelMap, false) : null;
+        if (victim) effectAfter = { setEliminated: { entryId: victim.entryId, value: true } };
+      } else if (entry.message.includes('直接夺得第 2 名') && actor) {
+        effectAfter = { setFinishedRank: { entryId: actor.entryId, value: 2 } };
+      }
+
       steps.push({
         kind: 'power',
         event: {
@@ -346,6 +367,7 @@ function parseLogEntryToSteps(
           detailMessage: entry.message,
           durationMs: 2100,
         },
+        effectAfter,
       });
     }
 
@@ -381,6 +403,7 @@ function parseLogEntryToSteps(
           durationMs: 2100,
           badgeLabel: '🤕 状态结算 · 摔倒',
         },
+        effectAfter: victim ? { setTripped: { entryId: victim.entryId, value: true } } : undefined,
       });
     }
 
@@ -520,12 +543,34 @@ function buildAuthoritativePositions(view: ClientGameView): Record<string, numbe
   return map;
 }
 
+function buildAuthoritativeFlags(view: ClientGameView) {
+  const tripped: Record<string, boolean> = {};
+  const eliminated: Record<string, boolean> = {};
+  const finishedRank: Record<string, number | null> = {};
+  for (const r of view.activeRacers) {
+    tripped[r.entryId] = r.tripped;
+    eliminated[r.entryId] = r.eliminated;
+    finishedRank[r.entryId] = r.finishedRank;
+  }
+  return {
+    tripped,
+    eliminated,
+    finishedRank,
+    activeEntryId: view.turn?.activeEntryId ?? null,
+  };
+}
+
 export interface RacePlaybackState {
   activeOverlay: ActiveOverlay | null;
   overlayStage: OverlayStage;
   diceDisplayValue: number;
   diceOpponentValue: number;
   displayPositions: Record<string, number>;
+  displayTripped: Record<string, boolean>;
+  displayEliminated: Record<string, boolean>;
+  displayFinishedRank: Record<string, number | null>;
+  displayActiveEntryId: string | null;
+  isPlaying: boolean;
   hoppingEntryId: string | null;
   hopTick: number;
   dismissCurrentOverlay: () => void;
@@ -535,9 +580,13 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
   const seenLogIdsRef = useRef<Set<string> | null>(null);
   const queueRef = useRef<PlaybackStep[]>([]);
   const runningRef = useRef<boolean>(false);
+  const activeEffectRef = useRef<Extract<PlaybackStep, { kind: 'power' }>['effectAfter']>(undefined);
   const timersRef = useRef<number[]>([]);
   const latestViewRef = useRef<ClientGameView | null>(view);
   const displayPositionsRef = useRef<Record<string, number>>({});
+  const displayTrippedRef = useRef<Record<string, boolean>>({});
+  const displayEliminatedRef = useRef<Record<string, boolean>>({});
+  const displayFinishedRankRef = useRef<Record<string, number | null>>({});
   const lastRaceKeyRef = useRef<string>('');
 
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay | null>(null);
@@ -545,6 +594,11 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
   const [diceDisplayValue, setDiceDisplayValue] = useState<number>(1);
   const [diceOpponentValue, setDiceOpponentValue] = useState<number>(1);
   const [displayPositions, setDisplayPositions] = useState<Record<string, number>>({});
+  const [displayTripped, setDisplayTripped] = useState<Record<string, boolean>>({});
+  const [displayEliminated, setDisplayEliminated] = useState<Record<string, boolean>>({});
+  const [displayFinishedRank, setDisplayFinishedRank] = useState<Record<string, number | null>>({});
+  const [displayActiveEntryId, setDisplayActiveEntryId] = useState<string | null>(null);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [hoppingEntryId, setHoppingEntryId] = useState<string | null>(null);
   const [hopTick, setHopTick] = useState<number>(0);
 
@@ -560,6 +614,59 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
     setDisplayPositions(next);
   }, []);
 
+  const syncAllAuthoritative = useCallback((v: ClientGameView | null) => {
+    if (!v) {
+      displayPositionsRef.current = {};
+      displayTrippedRef.current = {};
+      displayEliminatedRef.current = {};
+      displayFinishedRankRef.current = {};
+      setDisplayPositions({});
+      setDisplayTripped({});
+      setDisplayEliminated({});
+      setDisplayFinishedRank({});
+      setDisplayActiveEntryId(null);
+      return;
+    }
+    const pos = buildAuthoritativePositions(v);
+    const flags = buildAuthoritativeFlags(v);
+    displayPositionsRef.current = pos;
+    displayTrippedRef.current = flags.tripped;
+    displayEliminatedRef.current = flags.eliminated;
+    displayFinishedRankRef.current = flags.finishedRank;
+    setDisplayPositions(pos);
+    setDisplayTripped(flags.tripped);
+    setDisplayEliminated(flags.eliminated);
+    setDisplayFinishedRank(flags.finishedRank);
+    setDisplayActiveEntryId(flags.activeEntryId);
+  }, []);
+
+  const applyPendingEffect = useCallback(() => {
+    const eff = activeEffectRef.current;
+    activeEffectRef.current = undefined;
+    if (!eff) return;
+    if (eff.setTripped) {
+      const next = { ...displayTrippedRef.current, [eff.setTripped.entryId]: eff.setTripped.value };
+      displayTrippedRef.current = next;
+      setDisplayTripped(next);
+    }
+    if (eff.setEliminated) {
+      const next = {
+        ...displayEliminatedRef.current,
+        [eff.setEliminated.entryId]: eff.setEliminated.value,
+      };
+      displayEliminatedRef.current = next;
+      setDisplayEliminated(next);
+    }
+    if (eff.setFinishedRank) {
+      const next = {
+        ...displayFinishedRankRef.current,
+        [eff.setFinishedRank.entryId]: eff.setFinishedRank.value,
+      };
+      displayFinishedRankRef.current = next;
+      setDisplayFinishedRank(next);
+    }
+  }, []);
+
   const schedule = useCallback((fn: () => void, ms: number) => {
     const t = window.setTimeout(fn, ms);
     timersRef.current.push(t);
@@ -569,21 +676,20 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
     const step = queueRef.current.shift();
     if (!step) {
       runningRef.current = false;
+      activeEffectRef.current = undefined;
+      setIsPlaying(false);
       setActiveOverlay(null);
       setHoppingEntryId(null);
-      if (latestViewRef.current) {
-        setPositionsSync(buildAuthoritativePositions(latestViewRef.current));
-      }
+      syncAllAuthoritative(latestViewRef.current);
       return;
     }
 
     runningRef.current = true;
+    setIsPlaying(true);
     clearTimers();
 
     if (step.kind === 'sync') {
-      if (latestViewRef.current) {
-        setPositionsSync(buildAuthoritativePositions(latestViewRef.current));
-      }
+      syncAllAuthoritative(latestViewRef.current);
       setHoppingEntryId(null);
       schedule(runNextStep, 40);
       return;
@@ -591,6 +697,7 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
 
     if (step.kind === 'dice' || step.kind === 'duel') {
       const ev = step.event;
+      activeEffectRef.current = undefined;
       setHoppingEntryId(null);
       setActiveOverlay(ev);
       setOverlayStage('rolling');
@@ -636,6 +743,7 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
         (s) => s.kind === 'power' || s.kind === 'dice' || s.kind === 'duel'
       );
       const showMs = hasMore ? 1840 : step.event.durationMs;
+      activeEffectRef.current = step.effectAfter;
       setHoppingEntryId(null);
       setActiveOverlay({ ...step.event, durationMs: showMs });
       setOverlayStage('showing');
@@ -646,12 +754,14 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
 
       schedule(() => {
         setActiveOverlay(null);
+        applyPendingEffect();
         runNextStep();
       }, showMs + 220);
       return;
     }
 
     if (step.kind === 'move') {
+      activeEffectRef.current = undefined;
       setActiveOverlay(null);
       const startPos =
         displayPositionsRef.current[step.entryId] ??
@@ -682,6 +792,18 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
         setHopTick((t) => t + 1);
 
         if (nextPos === targetPos) {
+          // If this racer just reached the finish line, reveal their finished rank right as they land!
+          const realRacer = latestViewRef.current?.activeRacers.find(
+            (r) => r.entryId === step.entryId
+          );
+          if (realRacer && realRacer.finishedRank !== null && nextPos >= realRacer.position) {
+            const nextRanks = {
+              ...displayFinishedRankRef.current,
+              [step.entryId]: realRacer.finishedRank,
+            };
+            displayFinishedRankRef.current = nextRanks;
+            setDisplayFinishedRank(nextRanks);
+          }
           schedule(() => {
             setHoppingEntryId(null);
             runNextStep();
@@ -693,14 +815,16 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
 
       hopOne(startPos);
     }
-  }, [clearTimers, schedule, setPositionsSync]);
+  }, [applyPendingEffect, clearTimers, schedule, setPositionsSync, syncAllAuthoritative]);
 
   const dismissCurrentOverlay = useCallback(() => {
     if (!activeOverlay) return;
     clearTimers();
     setActiveOverlay(null);
+    // Apply tripped/eliminated/rank immediately upon dismissing the popup
+    applyPendingEffect();
     runNextStep();
-  }, [activeOverlay, clearTimers, runNextStep]);
+  }, [activeOverlay, applyPendingEffect, clearTimers, runNextStep]);
 
   // Reset cleanly on room/race change or leaving racing phases
   useEffect(() => {
@@ -708,11 +832,13 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
       clearTimers();
       queueRef.current = [];
       runningRef.current = false;
+      activeEffectRef.current = undefined;
       seenLogIdsRef.current = null;
       lastRaceKeyRef.current = '';
+      setIsPlaying(false);
       setActiveOverlay(null);
       setHoppingEntryId(null);
-      setPositionsSync({});
+      syncAllAuthoritative(null);
       return;
     }
 
@@ -727,17 +853,19 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
       clearTimers();
       queueRef.current = [];
       runningRef.current = false;
+      activeEffectRef.current = undefined;
       seenLogIdsRef.current = new Set(view.logs.map((l) => l.id));
+      setIsPlaying(false);
       setActiveOverlay(null);
       setHoppingEntryId(null);
-      setPositionsSync(buildAuthoritativePositions(view));
+      syncAllAuthoritative(view);
       return;
     }
 
     // First mount safeguard
     if (seenLogIdsRef.current === null) {
       seenLogIdsRef.current = new Set(view.logs.map((l) => l.id));
-      setPositionsSync(buildAuthoritativePositions(view));
+      syncAllAuthoritative(view);
       return;
     }
 
@@ -749,9 +877,8 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
     }
 
     if (newEntries.length === 0) {
-      // No new logs — keep positions synced if idle
       if (!runningRef.current) {
-        setPositionsSync(buildAuthoritativePositions(view));
+        syncAllAuthoritative(view);
       }
       return;
     }
@@ -760,17 +887,17 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
 
     if (incomingSteps.length === 0) {
       if (!runningRef.current) {
-        setPositionsSync(buildAuthoritativePositions(view));
+        syncAllAuthoritative(view);
       }
       return;
     }
 
-    // Ensure final positions always converge cleanly with server state
+    // Ensure final positions & status flags always converge cleanly with server state
     incomingSteps.push({ kind: 'sync', id: `sync-${Date.now()}` });
 
     // Prevent runaway backlog on reconnect bursts
-    if (queueRef.current.length + incomingSteps.length > 24) {
-      queueRef.current = incomingSteps.slice(-12);
+    if (queueRef.current.length + incomingSteps.length > 36) {
+      queueRef.current = incomingSteps.slice(-18);
     } else {
       queueRef.current.push(...incomingSteps);
     }
@@ -778,7 +905,7 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
     if (!runningRef.current) {
       runNextStep();
     }
-  }, [view, clearTimers, runNextStep, setPositionsSync]);
+  }, [view, clearTimers, runNextStep, syncAllAuthoritative]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -793,6 +920,11 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
     diceDisplayValue,
     diceOpponentValue,
     displayPositions,
+    displayTripped,
+    displayEliminated,
+    displayFinishedRank,
+    displayActiveEntryId,
+    isPlaying,
     hoppingEntryId,
     hopTick,
     dismissCurrentOverlay,

@@ -201,6 +201,11 @@ describe('useRacePlayback sequence parser', () => {
       .filter((s) => s.kind === 'power')
       .map((s) => (s.kind === 'power' ? s.event.powerName : ''));
     expect(popupNames).toEqual(['滑倒陷阱', '摔倒！']);
+    const tripStep = steps.find((s) => s.kind === 'power' && s.event.powerName === '摔倒！');
+    expect(tripStep).toMatchObject({
+      kind: 'power',
+      effectAfter: { setTripped: { entryId: 'p1:leaptoad', value: true } },
+    });
 
     // Verify stand-up popup parsing directly from stand-up log entry
     const standSteps = parsePlaybackBatch(
@@ -219,6 +224,7 @@ describe('useRacePlayback sequence parser', () => {
     expect(standSteps[0]).toMatchObject({
       kind: 'power',
       event: { powerName: '摔倒站起', badgeLabel: '🩹 状态结算 · 起立' },
+      effectAfter: { setTripped: { entryId: 'p1:leaptoad', value: false } },
     });
   });
 });

@@ -76,6 +76,8 @@ export function App() {
   const hostRef = useRef<GameHost | null>(null);
   const clientRef = useRef<GameClient | null>(null);
   const autoResumedRef = useRef(false);
+  const localBotBusyRef = useRef(false);
+  const [localBotTick, setLocalBotTick] = useState(0);
   const clientToken = useMemo(() => getOrCreateClientToken(), []);
 
   useEffect(() => {
@@ -224,13 +226,16 @@ export function App() {
     setMode('local');
   };
 
-  // Automatic bot turn scheduler for local mode
+  // Automatic bot turn scheduler for local mode (strictly waits until all popups/dice/hops finish!)
   useEffect(() => {
     if (mode !== 'local' || !localState) return;
+    // Wait until current playback finishes so bots never interrupt dice/popups
+    if (localBotBusyRef.current) return;
     const action = getNextBotAction(localState);
     if (!action) return;
 
     const timer = window.setTimeout(() => {
+      if (localBotBusyRef.current) return;
       setLocalState((cur) => {
         if (!cur) return cur;
         const latest = getNextBotAction(cur);
@@ -246,7 +251,7 @@ export function App() {
     }, getBotThinkDelayMs(localState));
 
     return () => window.clearTimeout(timer);
-  }, [mode, localState]);
+  }, [mode, localState, localBotTick]);
 
   const handleLeave = () => {
     const activeRoom = view?.roomId;
@@ -316,6 +321,15 @@ export function App() {
       : view;
 
   const playback = useRacePlayback(displayedView);
+
+  // Inform GameHost (online) & local bot scheduler whether animations/popups are still playing
+  useEffect(() => {
+    localBotBusyRef.current = playback.isPlaying;
+    hostRef.current?.setPlaybackBusy(playback.isPlaying);
+    if (!playback.isPlaying && mode === 'local') {
+      setLocalBotTick((t) => t + 1);
+    }
+  }, [playback.isPlaying, mode]);
 
   if (mode === 'home' || !displayedView || displayedView.phase === 'LOBBY') {
     return (
@@ -445,6 +459,10 @@ export function App() {
           <RaceTrack
             view={displayedView}
             displayPositions={playback.displayPositions}
+            displayTripped={playback.displayTripped}
+            displayEliminated={playback.displayEliminated}
+            displayFinishedRank={playback.displayFinishedRank}
+            displayActiveEntryId={playback.displayActiveEntryId}
             hoppingEntryId={playback.hoppingEntryId}
             hopTick={playback.hopTick}
           />
@@ -454,11 +472,12 @@ export function App() {
                 view={displayedView}
                 activeControlPlayerId={activeControlPlayerId}
                 isHostOrLocal={isHostOrLocal}
+                isPlaying={playback.isPlaying}
                 onSendIntent={handleSendIntent}
               />
             </div>
             <div className="lg:col-span-3">
-              <PlayerHud view={displayedView} />
+              <PlayerHud view={displayedView} displayPositions={playback.displayPositions} />
             </div>
             <div className="lg:col-span-4">
               <RaceLog logs={displayedView.logs} />

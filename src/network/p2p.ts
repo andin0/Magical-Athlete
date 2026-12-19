@@ -33,6 +33,7 @@ export class GameHost {
   private idRetryCount = 0;
   private retryTimer: number | null = null;
   private botTimer: number | null = null;
+  private playbackBusy = false;
   private customTurn?: IceServerConfig;
 
   constructor(
@@ -217,8 +218,21 @@ export class GameHost {
     this.scheduleBotAction();
   }
 
+  setPlaybackBusy(busy: boolean) {
+    if (this.playbackBusy === busy) return;
+    this.playbackBusy = busy;
+    if (busy) {
+      if (this.botTimer !== null) {
+        clearTimeout(this.botTimer);
+        this.botTimer = null;
+      }
+    } else {
+      this.scheduleBotAction();
+    }
+  }
+
   private scheduleBotAction() {
-    if (this.destroyed) return;
+    if (this.destroyed || this.playbackBusy) return;
     if (this.botTimer !== null) {
       clearTimeout(this.botTimer);
       this.botTimer = null;
@@ -229,7 +243,7 @@ export class GameHost {
     const delay = getBotThinkDelayMs(this.state);
     this.botTimer = window.setTimeout(() => {
       this.botTimer = null;
-      if (this.destroyed) return;
+      if (this.destroyed || this.playbackBusy) return;
       const latest = getNextBotAction(this.state);
       if (!latest) return;
       this.dispatchIntent(latest.playerId, latest.intent);

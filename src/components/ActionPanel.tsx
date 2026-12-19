@@ -10,6 +10,7 @@ interface ActionPanelProps {
   view: ClientGameView;
   activeControlPlayerId: string | null;
   isHostOrLocal: boolean;
+  isPlaying?: boolean;
   onSendIntent: (intent: GameIntent) => void;
 }
 
@@ -17,8 +18,19 @@ export const ActionPanel: React.FC<ActionPanelProps> = ({
   view,
   activeControlPlayerId,
   isHostOrLocal,
+  isPlaying = false,
   onSendIntent,
 }) => {
+  // Hold off showing the next turn / decision / race-end panel until all dice, popups, and hops finish!
+  if (isPlaying) {
+    return (
+      <div className="bg-white rounded-3xl border-2 border-amber-200 shadow-sm p-5 flex items-center justify-center gap-3 text-amber-800 font-bold text-sm min-h-[112px]">
+        <span className="w-4 h-4 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" />
+        <span>动画与技能结算中...（点击上方弹窗可加速跳过）</span>
+      </div>
+    );
+  }
+
   // 1. Race End / Game Over screen
   if (view.phase === 'RACE_END' || view.phase === 'GAME_OVER') {
     const lastRace = view.raceHistory[view.raceHistory.length - 1];

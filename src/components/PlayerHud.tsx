@@ -5,9 +5,10 @@ import type { ClientGameView } from '../engine/types';
 
 interface PlayerHudProps {
   view: ClientGameView;
+  displayPositions?: Record<string, number>;
 }
 
-export const PlayerHud: React.FC<PlayerHudProps> = ({ view }) => {
+export const PlayerHud: React.FC<PlayerHudProps> = ({ view, displayPositions }) => {
   return (
     <div className="bg-white rounded-3xl border-2 border-slate-200 p-4 space-y-3 shadow-sm">
       <div className="flex items-center justify-between">
@@ -52,7 +53,7 @@ export const PlayerHud: React.FC<PlayerHudProps> = ({ view }) => {
                     key={a.entryId}
                     className="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-semibold"
                   >
-                    {RACERS[a.baseRacerId].emoji} 第{a.position}格
+                    {RACERS[a.baseRacerId].emoji} 第{displayPositions?.[a.entryId] ?? a.position}格
                     {a.sisyphusChips > 0 ? ` (🪨×${a.sisyphusChips})` : ''}
                   </span>
                 ))}

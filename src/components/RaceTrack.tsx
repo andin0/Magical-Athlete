@@ -6,6 +6,10 @@ import type { ActiveRacer, ClientGameView, TrackSpace } from '../engine/types';
 interface RaceTrackProps {
   view: ClientGameView;
   displayPositions?: Record<string, number>;
+  displayTripped?: Record<string, boolean>;
+  displayEliminated?: Record<string, boolean>;
+  displayFinishedRank?: Record<string, number | null>;
+  displayActiveEntryId?: string | null;
   hoppingEntryId?: string | null;
   hopTick?: number;
 }
@@ -225,14 +229,29 @@ const TrackCornerDecor: React.FC<{ isWild: boolean }> = ({ isWild }) => {
 export const RaceTrack: React.FC<RaceTrackProps> = ({
   view,
   displayPositions,
+  displayTripped,
+  displayEliminated,
+  displayFinishedRank,
+  displayActiveEntryId,
   hoppingEntryId,
   hopTick = 0,
 }) => {
   const track = TRACKS[view.trackSide];
   const isWild = view.trackSide === 'wild';
   const palette = isWild ? WILD_PALETTE : MILD_PALETTE;
-  const activeEntryId = view.turn?.activeEntryId;
+  const activeEntryId = displayActiveEntryId ?? view.turn?.activeEntryId;
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+
+  const isRacerTripped = (r: ActiveRacer) =>
+    displayTripped && r.entryId in displayTripped ? displayTripped[r.entryId] : r.tripped;
+  const isRacerEliminated = (r: ActiveRacer) =>
+    displayEliminated && r.entryId in displayEliminated
+      ? displayEliminated[r.entryId]
+      : r.eliminated;
+  const getRacerRank = (r: ActiveRacer) =>
+    displayFinishedRank && r.entryId in displayFinishedRank
+      ? displayFinishedRank[r.entryId]
+      : r.finishedRank;
 
   const inspectedEntry = useMemo(
     () => view.activeRacers.find((r) => r.entryId === selectedEntryId) ?? null,
@@ -242,17 +261,21 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
   const getShownPos = (r: ActiveRacer): number =>
     displayPositions?.[r.entryId] ?? r.position;
 
-  const eliminatedRacers = view.activeRacers.filter((r) => r.eliminated);
+  const eliminatedRacers = view.activeRacers.filter((r) => isRacerEliminated(r));
   const racersBySpace = useMemo(() => {
     const map: Record<number, ActiveRacer[]> = {};
     for (const r of view.activeRacers) {
-      if (r.eliminated) continue;
+      const elim =
+        displayEliminated && r.entryId in displayEliminated
+          ? displayEliminated[r.entryId]
+          : r.eliminated;
+      if (elim) continue;
       const shown = displayPositions?.[r.entryId] ?? r.position;
       if (!map[shown]) map[shown] = [];
       map[shown].push(r);
     }
     return map;
-  }, [view.activeRacers, displayPositions]);
+  }, [view.activeRacers, displayPositions, displayEliminated]);
 
   // Dynamic tile background color
   const getTileBg = (space: TrackSpace): string => {
@@ -337,10 +360,10 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
                   occupants.some((o) => o.entryId === selectedEntryId);
 
                 if (isFinish) {
-                  const firstPlace = occupants.filter((o) => o.finishedRank === 1);
-                  const secondPlace = occupants.filter((o) => o.finishedRank === 2);
+                  const firstPlace = occupants.filter((o) => getRacerRank(o) === 1);
+                  const secondPlace = occupants.filter((o) => getRacerRank(o) === 2);
                   const otherFinishers = occupants.filter(
-                    (o) => o.finishedRank !== 1 && o.finishedRank !== 2
+                    (o) => getRacerRank(o) !== 1 && getRacerRank(o) !== 2
                   );
 
                   return (
@@ -366,6 +389,7 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
                               racer={r}
                               view={view}
                               sizeTier={getTokenSizeTier(firstPlace.length)}
+                              tripped={isRacerTripped(r)}
                               isTurn={false}
                               isSelected={r.entryId === selectedEntryId}
                               isHopping={hoppingEntryId === r.entryId}
@@ -387,6 +411,7 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
                               racer={r}
                               view={view}
                               sizeTier={getTokenSizeTier(secondPlace.length + otherFinishers.length)}
+                              tripped={isRacerTripped(r)}
                               isTurn={false}
                               isSelected={r.entryId === selectedEntryId}
                               isHopping={hoppingEntryId === r.entryId}
@@ -475,6 +500,7 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
                           racer={r}
                           view={view}
                           sizeTier={getTokenSizeTier(occupants.length)}
+                          tripped={isRacerTripped(r)}
                           isTurn={r.entryId === activeEntryId && view.phase === 'RACING'}
                           isSelected={r.entryId === selectedEntryId}
                           isHopping={hoppingEntryId === r.entryId}
@@ -546,13 +572,17 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
                       const hasCopied = Boolean(r.copiedRacerId);
                       const copiedDef = r.copiedRacerId ? RACERS[r.copiedRacerId] : null;
 
+                      const shownTripped = isRacerTripped(r);
+                      const shownElim = isRacerEliminated(r);
+                      const shownRank = getRacerRank(r);
+
                       return (
                         <button
                           key={r.entryId}
                           type="button"
                           onClick={() => handleToggleInspect(r.entryId)}
                           className={`group relative text-left rounded-2xl border-2 px-2.5 py-2 transition-all duration-150 cursor-pointer flex flex-col justify-between min-h-[126px] ${
-                            r.eliminated
+                            shownElim
                               ? 'bg-slate-900/75 border-slate-700 opacity-55 grayscale'
                               : isTurn
                               ? 'bg-amber-50 border-amber-300 ring-[3px] ring-yellow-300/90 shadow-[0_0_20px_rgba(253,224,71,0.5)] -translate-y-0.5'
@@ -567,12 +597,12 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
                               行动中
                             </span>
                           )}
-                          {!isTurn && r.finishedRank === 1 && (
+                          {!isTurn && shownRank === 1 && (
                             <span className="absolute -top-2.5 right-2 px-1.5 py-0.5 rounded-full bg-amber-300 text-slate-950 border border-slate-900 text-[9px] font-black shadow">
                               🥇 第1
                             </span>
                           )}
-                          {!isTurn && r.finishedRank === 2 && (
+                          {!isTurn && shownRank === 2 && (
                             <span className="absolute -top-2.5 right-2 px-1.5 py-0.5 rounded-full bg-sky-200 text-slate-950 border border-slate-900 text-[9px] font-black shadow">
                               🥈 第2
                             </span>
@@ -589,12 +619,12 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
                             </span>
                             <span
                               className={`text-[10px] font-black px-1.5 py-0.5 rounded-md ${
-                                r.eliminated
+                                shownElim
                                   ? 'bg-rose-900/60 text-rose-200'
                                   : 'bg-slate-100 text-slate-800'
                               }`}
                             >
-                              {r.eliminated ? 'OUT' : `#${getShownPos(r)}`}
+                              {shownElim ? 'OUT' : `#${getShownPos(r)}`}
                             </span>
                           </div>
 
@@ -606,14 +636,14 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
                             <div className="min-w-0">
                               <div
                                 className={`text-xs font-black truncate ${
-                                  r.eliminated ? 'text-slate-300 line-through' : 'text-slate-900'
+                                  shownElim ? 'text-slate-300 line-through' : 'text-slate-900'
                                 }`}
                               >
                                 {baseDef.zhName}
                               </div>
                               <div
                                 className={`text-[10px] font-bold truncate ${
-                                  r.eliminated ? 'text-slate-400' : 'text-amber-700'
+                                  shownElim ? 'text-slate-400' : 'text-amber-700'
                                 }`}
                               >
                                 【{effDef.zhPowerName}】
@@ -635,7 +665,7 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
                                 {copiedDef.zhName}
                               </span>
                             )}
-                            {r.tripped && (
+                            {shownTripped && (
                               <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-bold">
                                 🤕 摔倒
                               </span>
@@ -645,10 +675,10 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({
                                 🪨×{r.sisyphusChips}
                               </span>
                             )}
-                            {!hasTransformed && !hasCopied && !r.tripped && r.sisyphusChips === 0 && (
+                            {!hasTransformed && !hasCopied && !shownTripped && r.sisyphusChips === 0 && (
                               <span
                                 className={`line-clamp-2 ${
-                                  r.eliminated ? 'text-slate-400' : 'text-slate-600'
+                                  shownElim ? 'text-slate-400' : 'text-slate-600'
                                 }`}
                               >
                                 {effDef.description}
@@ -752,6 +782,7 @@ interface TrackTokenProps {
   isTurn: boolean;
   isSelected: boolean;
   isHopping?: boolean;
+  tripped?: boolean;
   sizeTier?: TokenSizeTier;
   onClick: () => void;
 }
@@ -762,6 +793,7 @@ const TrackToken: React.FC<TrackTokenProps> = ({
   isTurn,
   isSelected,
   isHopping = false,
+  tripped = false,
   sizeTier = 'single',
   onClick,
 }) => {
@@ -785,11 +817,11 @@ const TrackToken: React.FC<TrackTokenProps> = ({
           : isSelected
           ? 'ring-2 ring-sky-300 scale-110 z-30'
           : 'hover:scale-110 hover:z-30'
-      } ${racer.tripped ? 'rotate-12 opacity-80' : ''}`}
+      } ${tripped ? 'rotate-12 opacity-80' : ''}`}
       style={{ borderColor: player?.color ?? '#475569' }}
     >
       <span className="leading-none">{def.emoji}</span>
-      {racer.tripped && (
+      {tripped && (
         <span
           className={`absolute -top-1.5 -right-1.5 leading-none ${
             sizeTier === 'single' ? 'text-[12px]' : 'text-[9px]'
