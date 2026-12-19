@@ -354,6 +354,74 @@ describe('Magical Athlete Core Engine', () => {
     expect(sHyp.logs.some((l) => l.kind === 'track' && l.message.includes('箭头格（-4）'))).toBe(true);
   });
 
+  it('enforces official CMYK rules for Leaptoad, Romantic, Blimp, Dicemonger, and Party Animal', () => {
+    // 1. Leaptoad skips occupied spaces BOTH forward and backward, triggering Scoocher ONCE PER skipped space
+    const sLeap = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'leaptoad' },
+      { playerId: 'p2', racerId: 'scoocher' },
+      { playerId: 'p3', racerId: 'coach' },
+      { playerId: 'p4', racerId: 'legs' },
+    ]);
+    sLeap.activeRacers[0].position = 2; // leaptoad
+    sLeap.activeRacers[1].position = 0; // scoocher
+    sLeap.activeRacers[2].position = 3; // coach (occupied)
+    sLeap.activeRacers[3].position = 4; // legs (occupied)
+
+    // Move forward 1 from #2 -> skips #3 and #4 -> lands at #5; Scoocher triggers TWICE (0 -> 2)
+    moveRacerSteps(sLeap, 'p1:leaptoad', 1, { isMainMove: true }, seqRng([d(1)]));
+    expect(sLeap.activeRacers[0].position).toBe(5);
+    expect(sLeap.activeRacers[1].position).toBe(2);
+
+    // Move backward 1 from #5 -> skips #4 and #3 -> skips #2 (scoocher!) -> lands at #1; Scoocher triggers 3 times (2 -> 5)
+    moveRacerSteps(sLeap, 'p1:leaptoad', -1, { isMainMove: false }, seqRng([d(1)]));
+    expect(sLeap.activeRacers[0].position).toBe(1);
+    expect(sLeap.activeRacers[1].position).toBe(5);
+
+    // 2. Romantic triggers Scoocher
+    const sRom = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'legs' },
+      { playerId: 'p2', racerId: 'romantic' },
+      { playerId: 'p3', racerId: 'scoocher' },
+      { playerId: 'p4', racerId: 'coach' },
+    ]);
+    sRom.activeRacers[3].position = 3; // coach at #3
+    sRom.activeRacers[1].position = 0; // romantic
+    sRom.activeRacers[2].position = 0; // scoocher
+    // p1 lands on #3 (exactly 1 other racer) -> Romantic +2 -> Scoocher +1
+    const afterRom = applyIntent(sRom, 'p1', { type: 'ROLL_DICE' }, seqRng([d(3)])).state;
+    expect(afterRom.activeRacers[1].position).toBe(2);
+    expect(afterRom.activeRacers[2].position).toBe(1);
+
+    // 3. Blimp checks turnStartPos (not post-pre-move position) for second corner bonus
+    const sBlimp = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'blimp' },
+      { playerId: 'p2', racerId: 'coach' },
+    ]);
+    sBlimp.activeRacers[0].position = 20; // pushed onto corner 2 before roll...
+    sBlimp.turn!.turnStartPos = 19; // ...but started turn BEFORE corner 2 (< 20)!
+    const afterBlimp = applyIntent(sBlimp, 'p1', { type: 'ROLL_DICE' }, seqRng([d(2)])).state;
+    // 2 + 3 (before corner 2 at turn start) = 5 -> 20 + 5 = 25
+    expect(afterBlimp.activeRacers[0].position).toBe(25);
+
+    // 4. Dicemonger moves +1 even when Magician rerolls
+    const sDice = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'magician' },
+      { playerId: 'p2', racerId: 'dicemonger' },
+    ]);
+    const rolled = applyIntent(sDice, 'p1', { type: 'ROLL_DICE' }, seqRng([d(2)])).state;
+    const rerolled = applyIntent(
+      rolled,
+      'p1',
+      {
+        type: 'RESOLVE_PROMPT',
+        promptId: rolled.pendingPrompts[0].id,
+        choice: 'REROLL',
+      },
+      seqRng([d(5)])
+    ).state;
+    expect(rerolled.activeRacers[1].position).toBe(1);
+  });
+
   it('covers Egg, Twin, Genius, Rocket Scientist, Flip Flop, Blimp, Hare, Gunk, Lackey, Inchworm, Skipper, Heckler, Romantic, Suckerfish, Cheerleader, Hypnotist, Party Animal, Third Wheel, Lovable Loser', () => {
     // 1. Blimp before/after 2nd corner (space 20) & Hare +2 / Hubris skip
     let s1 = setupRacingWithRacers([

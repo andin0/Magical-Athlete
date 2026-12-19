@@ -118,6 +118,7 @@ describe('useRacePlayback sequence parser', () => {
     firstHalf.activeRacers[0].effectiveRacerId = 'blimp';
     firstHalf.activeRacers[0].entryId = 'p1:blimp';
     firstHalf.activeRacers[0].position = 5;
+    firstHalf.turn!.turnStartPos = 5;
     firstHalf.turn!.activeEntryId = 'p1:blimp';
     firstHalf.turn!.turnOrder = ['p1:blimp', 'p2:lackey', 'p3:hare'];
 
@@ -139,6 +140,7 @@ describe('useRacePlayback sequence parser', () => {
     secondHalf.activeRacers[0].effectiveRacerId = 'blimp';
     secondHalf.activeRacers[0].entryId = 'p1:blimp';
     secondHalf.activeRacers[0].position = 22;
+    secondHalf.turn!.turnStartPos = 22;
     secondHalf.turn!.activeEntryId = 'p1:blimp';
     secondHalf.turn!.turnOrder = ['p1:blimp', 'p2:lackey', 'p3:hare'];
 

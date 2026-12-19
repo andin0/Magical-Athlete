@@ -477,10 +477,48 @@ export function moveRacerSteps(
   const startPos = racer.position;
   const myPower = getEffectivePower(state, racer);
 
-  // Backward movement — still triggers special track spaces on landing!
+  // Backward movement — Leaptoad skips occupied spaces backward too, and landing still triggers special spaces!
   if (delta < 0) {
-    const newPos = Math.max(0, startPos + delta);
+    let cursor = startPos;
+    let stepsLeft = Math.abs(delta);
+    let skippedCount = 0;
+    const isLeaptoad = myPower === 'leaptoad';
+    while (stepsLeft > 0) {
+      cursor -= 1;
+      if (cursor <= 0) {
+        cursor = 0;
+        break;
+      }
+      if (isLeaptoad) {
+        const occupied = state.activeRacers.some(
+          (other) =>
+            !other.eliminated &&
+            other.finishedRank === null &&
+            other.entryId !== racer.entryId &&
+            other.position === cursor
+        );
+        if (occupied) {
+          skippedCount += 1;
+          continue; // Skip occupied space without consuming a backward step!
+        }
+      }
+      stepsLeft -= 1;
+    }
+
+    const newPos = Math.max(0, cursor);
     racer.position = newPos;
+    if (isLeaptoad && skippedCount > 0) {
+      addLog(
+        state,
+        'power',
+        `🐸 ${entryLabel(state, racer)} 发动【蛙跳越人】，后退时跳过 ${skippedCount} 个占道格抵达第 ${newPos} 格！`
+      );
+      if (!opts.skipScoocher) {
+        for (let i = 0; i < skippedCount && !isRaceFinished(state) && state.powerTriggerDepth < 10; i++) {
+          notifyPowerTriggered(state, racer.entryId, rng);
+        }
+      }
+    }
     addLog(state, 'info', `${entryLabel(state, racer)} 后退了 ${startPos - newPos} 格（当前第 ${newPos} 格）。`);
     if (newPos > 0) {
       handleSpaceAndStopInteractions(state, racer, startPos, true, false, rng);
@@ -493,6 +531,7 @@ export function moveRacerSteps(
 
   // Forward movement (with Leaptoad space-skipping & Stickler exact-finish check)
   let cursor = startPos;
+  let skippedCount = 0;
   const isLeaptoad = myPower === 'leaptoad';
   const opponentSticklers = hasAlivePower(state, 'stickler', racer.entryId);
 
@@ -513,6 +552,7 @@ export function moveRacerSteps(
           other.position === cursor
       );
       if (occupied) {
+        skippedCount += 1;
         continue; // Skip occupied space without consuming a step!
       }
     }
@@ -531,9 +571,17 @@ export function moveRacerSteps(
   }
 
   const finalPos = Math.min(track.length, cursor);
-  if (isLeaptoad && finalPos - startPos > delta) {
-    addLog(state, 'power', `🐸 ${entryLabel(state, racer)} 发动【蛙跳越人】，跳过占道格抵达第 ${finalPos} 格！`);
-    if (!opts.skipScoocher) notifyPowerTriggered(state, racer.entryId, rng);
+  if (isLeaptoad && skippedCount > 0) {
+    addLog(
+      state,
+      'power',
+      `🐸 ${entryLabel(state, racer)} 发动【蛙跳越人】，跳过 ${skippedCount} 个占道格抵达第 ${finalPos} 格！`
+    );
+    if (!opts.skipScoocher) {
+      for (let i = 0; i < skippedCount && !isRaceFinished(state) && state.powerTriggerDepth < 10; i++) {
+        notifyPowerTriggered(state, racer.entryId, rng);
+      }
+    }
   }
 
   // Identify racers passed during this move (started behind, ended strictly ahead)
@@ -665,6 +713,7 @@ function handleSpaceAndStopInteractions(
       if (isRaceFinished(state) || state.powerTriggerDepth >= 10) break;
       state.powerTriggerDepth += 1;
       addLog(state, 'power', `💘 ${entryLabel(state, rom)} 触发【二人世界】，兴奋前进 2 格！`);
+      notifyPowerTriggered(state, rom.entryId, rng);
       moveRacerSteps(state, rom.entryId, 2, { isMainMove: false }, rng);
       state.powerTriggerDepth -= 1;
     }
@@ -992,7 +1041,9 @@ function continueBeforeMainMove(state: GameState, entryId: string, rng: RngFn) {
     state.turn.preMoveDone.partyAnimal = true;
     const others = sortByPriority(
       state,
-      getAliveUnfinished(state).filter((r) => r.entryId !== active.entryId)
+      getAliveUnfinished(state).filter(
+        (r) => r.entryId !== active.entryId && r.position !== active.position
+      )
     );
     if (others.length > 0) {
       addLog(state, 'power', `🥳 ${entryLabel(state, active)} 发动【派对引力】，其他选手向其靠拢 1 格！`);
@@ -1211,7 +1262,7 @@ function resolveFinalMainRoll(state: GameState, active: ActiveRacer, dieRoll: nu
   const track = TRACKS[state.trackSide];
 
   if (power === 'blimp') {
-    mod += active.position < track.secondCornerIndex ? 3 : -1;
+    mod += state.turn.turnStartPos < track.secondCornerIndex ? 3 : -1;
   }
   if (power === 'hare') {
     mod += 2;
@@ -1678,17 +1729,15 @@ function applyPromptResolution(
         if (!prompt.canReroll) return '当前无法重掷。';
         state.turn.rerollsUsed += 1;
         const power = getEffectivePower(state, active);
-        // Trigger Dicemonger if this reroll wasn't purely Magician's innate or if Dicemonger exists and active isn't Dicemonger
+        // Official CMYK rule: Dicemonger moves +1 whenever ANY other racer rerolls (including Magician)
         const dicemongers = sortByPriority(state, hasAlivePower(state, 'dicemonger', active.entryId));
-        if (dicemongers.length > 0 && (power !== 'magician' || state.turn.rerollsUsed > 2)) {
+        if (dicemongers.length > 0) {
           for (const dm of dicemongers) {
             if (isRaceFinished(state)) break;
             addLog(state, 'power', `🎲 ${entryLabel(state, dm)} 触发【改骰交易】，因对手重掷前进 1 格！`);
             notifyPowerTriggered(state, dm.entryId, rng);
             moveRacerSteps(state, dm.entryId, 1, { isMainMove: false }, rng);
           }
-        } else if (dicemongers.length > 0 && power === 'magician') {
-          // Magician rerolling also satisfies Dicemonger only if using Dicemonger's allowance, kept clean above
         }
         if (power === 'magician') {
           notifyPowerTriggered(state, active.entryId, rng);
