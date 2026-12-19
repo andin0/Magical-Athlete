@@ -39,6 +39,7 @@ export interface PowerOverlayEvent {
   description: string;
   detailMessage: string;
   durationMs: number;
+  badgeLabel?: string;
 }
 
 export type ActiveOverlay = DiceOverlayEvent | DuelOverlayEvent | PowerOverlayEvent;
@@ -154,6 +155,82 @@ function parseLogEntryToSteps(
         });
       }
       return steps;
+    }
+    return steps;
+  }
+
+  // 2b. Track Special Space Effects (trip / star / arrow) -> sequential popup!
+  if (entry.kind === 'track') {
+    const actor = findRacerByLabel(entry.message, labelMap, false);
+    const player = actor ? view.players.find((p) => p.id === actor.playerId) : null;
+    const baseDef = actor ? RACERS[actor.baseRacerId] : null;
+
+    if (entry.message.includes('绊倒岩石')) {
+      steps.push({
+        kind: 'power',
+        event: {
+          id: entry.id,
+          kind: 'power',
+          racerId: actor?.baseRacerId ?? 'banana',
+          category: 'disrupt',
+          actorEmoji: baseDef?.emoji ?? '🪨',
+          actorName: baseDef?.zhName ?? '赛道机关',
+          actorPlayerName: player?.name ?? '赛道',
+          actorColor: player?.color ?? '#e11d48',
+          isMine: Boolean(player && player.id === view.myPlayerId),
+          powerName: 'TRIP! 摔倒',
+          description: '停在绊倒格的选手会摔倒，跳过下一次主移动！',
+          detailMessage: entry.message,
+          durationMs: 1050,
+          badgeLabel: '🪨 赛道机关',
+        },
+      });
+    } else if (entry.message.includes('星星格')) {
+      steps.push({
+        kind: 'power',
+        event: {
+          id: entry.id,
+          kind: 'power',
+          racerId: actor?.baseRacerId ?? 'lovable_loser',
+          category: 'chaos',
+          actorEmoji: baseDef?.emoji ?? '⭐',
+          actorName: baseDef?.zhName ?? '赛道机关',
+          actorPlayerName: player?.name ?? '赛道',
+          actorColor: player?.color ?? '#d97706',
+          isMine: Boolean(player && player.id === view.myPlayerId),
+          powerName: '星星奖励 +1分',
+          description: '停在星星格可获得 1 枚 1 分铜筹码，计入最终总分！',
+          detailMessage: entry.message,
+          durationMs: 1050,
+          badgeLabel: '⭐ 赛道机关',
+        },
+      });
+    } else if (entry.message.includes('箭头格')) {
+      const arrowMatch = entry.message.match(/（([+-]\d+)）/);
+      const delta = arrowMatch ? Number(arrowMatch[1]) : 0;
+      const isFwd = delta >= 0;
+      const absDelta = Math.abs(delta);
+      steps.push({
+        kind: 'power',
+        event: {
+          id: entry.id,
+          kind: 'power',
+          racerId: actor?.baseRacerId ?? 'blimp',
+          category: isFwd ? 'speed' : 'disrupt',
+          actorEmoji: baseDef?.emoji ?? (isFwd ? '➡️' : '⬅️'),
+          actorName: baseDef?.zhName ?? '赛道机关',
+          actorPlayerName: player?.name ?? '赛道',
+          actorColor: player?.color ?? (isFwd ? '#059669' : '#dc2626'),
+          isMine: Boolean(player && player.id === view.myPlayerId),
+          powerName: isFwd ? `前进 ${absDelta} 格` : `后退 ${absDelta} 格`,
+          description: isFwd
+            ? `踩中前进箭头格，立即强制前进 ${absDelta} 格！`
+            : `踩中后退箭头格，立即强制后退 ${absDelta} 格！`,
+          detailMessage: entry.message,
+          durationMs: 1050,
+          badgeLabel: isFwd ? '➡️ 赛道机关' : '⬅️ 赛道机关',
+        },
+      });
     }
     return steps;
   }

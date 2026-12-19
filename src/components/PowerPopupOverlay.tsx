@@ -74,7 +74,7 @@ export const PowerPopupOverlay: React.FC<PowerPopupOverlayProps> = ({
             <span
               className={`text-[10px] font-black tracking-wider uppercase px-2.5 py-0.5 rounded-full border-2 border-slate-950 ${theme.badge}`}
             >
-              ⚡ {theme.label}发动
+              {event.badgeLabel ?? `⚡ ${theme.label}发动`}
             </span>
             <span
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black text-white border border-white/20 max-w-[140px] truncate"

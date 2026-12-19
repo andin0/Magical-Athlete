@@ -154,4 +154,33 @@ describe('useRacePlayback sequence parser', () => {
       event: { value: 2, actualSteps: 1, modifierFormula: '2 - 1 = 1' },
     });
   });
+
+  it('queues track special space popup sequentially on Wild Wilds arrow/trip/star', () => {
+    const state = setupTwoRacerRace('sisyphus', 'lackey');
+    state.trackSide = 'wild';
+    state.activeRacers[0].baseRacerId = 'legs';
+    state.activeRacers[0].effectiveRacerId = 'legs';
+    state.activeRacers[0].entryId = 'p1:legs';
+    state.activeRacers[0].position = 2;
+    state.turn!.activeEntryId = 'p1:legs';
+    state.turn!.turnOrder = ['p1:legs', 'p2:lackey', 'p3:hare'];
+
+    // Roll 5 from #2 -> lands on #7 (+3 arrow) -> advances to #10
+    const prev = state.logs.length;
+    const res = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, () => 0.8); // 5
+    expect(res.error).toBeUndefined();
+    expect(res.state.activeRacers[0].position).toBe(10);
+
+    const steps = parsePlaybackBatch(
+      res.state.logs.slice(prev),
+      sanitizeStateForClient(res.state, 'p1')
+    );
+
+    expect(steps.map((s) => (s.kind === 'power' ? `track:${s.event.powerName}` : s.kind))).toEqual([
+      'dice',
+      'move',
+      'track:前进 3 格',
+      'move',
+    ]);
+  });
 });

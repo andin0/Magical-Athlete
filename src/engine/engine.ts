@@ -314,6 +314,7 @@ function enforceHugeBaby(state: GameState, rng: RngFn) {
         r.position === baby.position
     );
     for (const other of others) {
+      const prevPos = other.position;
       const pushPos = Math.max(0, baby.position - 1);
       other.position = pushPos;
       addLog(
@@ -322,6 +323,18 @@ function enforceHugeBaby(state: GameState, rng: RngFn) {
         `${entryLabel(state, baby)} 发动【体型占道】，将 ${entryLabel(state, other)} 挤回第 ${pushPos} 格！`
       );
       notifyPowerTriggered(state, baby.entryId, rng);
+      if (
+        pushPos > 0 &&
+        pushPos < TRACKS[state.trackSide].length &&
+        state.powerTriggerDepth < 8 &&
+        !other.eliminated &&
+        other.finishedRank === null &&
+        !isRaceFinished(state)
+      ) {
+        state.powerTriggerDepth += 1;
+        handleSpaceAndStopInteractions(state, other, prevPos, true, false, rng);
+        state.powerTriggerDepth -= 1;
+      }
     }
   }
 }
@@ -430,6 +443,7 @@ export function warpRacerTo(state: GameState, entryId: string, targetSpace: numb
   if (!racer || racer.eliminated || racer.finishedRank !== null || isRaceFinished(state)) return;
 
   const track = TRACKS[state.trackSide];
+  const prevPos = racer.position;
   const clamped = Math.max(0, Math.min(track.length, targetSpace));
   racer.position = clamped;
 
@@ -438,7 +452,13 @@ export function warpRacerTo(state: GameState, entryId: string, targetSpace: numb
     return;
   }
 
-  enforceHugeBaby(state, rng);
+  if (clamped > 0 && state.powerTriggerDepth < 8) {
+    state.powerTriggerDepth += 1;
+    handleSpaceAndStopInteractions(state, racer, prevPos, true, false, rng);
+    state.powerTriggerDepth -= 1;
+  } else {
+    enforceHugeBaby(state, rng);
+  }
   syncCopycatDynamic(state);
 }
 
@@ -457,13 +477,16 @@ export function moveRacerSteps(
   const startPos = racer.position;
   const myPower = getEffectivePower(state, racer);
 
-  // Backward movement
+  // Backward movement — still triggers special track spaces on landing!
   if (delta < 0) {
     const newPos = Math.max(0, startPos + delta);
     racer.position = newPos;
     addLog(state, 'info', `${entryLabel(state, racer)} 后退了 ${startPos - newPos} 格（当前第 ${newPos} 格）。`);
-    enforceHugeBaby(state, rng);
-    handleSpaceAndStopInteractions(state, racer, startPos, false, opts.fromTrackArrow ?? false, rng);
+    if (newPos > 0) {
+      handleSpaceAndStopInteractions(state, racer, startPos, true, false, rng);
+    } else {
+      enforceHugeBaby(state, rng);
+    }
     syncCopycatDynamic(state);
     return;
   }
@@ -598,7 +621,7 @@ function handleSpaceAndStopInteractions(
   mover: ActiveRacer,
   _startPos: number,
   allowTrackSpace: boolean,
-  alreadyFromArrow: boolean,
+  _alreadyFromArrow: boolean,
   rng: RngFn
 ) {
   if (isRaceFinished(state) || mover.eliminated || mover.finishedRank !== null) return;
@@ -614,7 +637,7 @@ function handleSpaceAndStopInteractions(
     } else if (space?.effect === 'star') {
       awardBronze1(state, mover.playerId, 1);
       addLog(state, 'track', `⭐ ${entryLabel(state, mover)} 停在星星格，获得 1 枚铜筹码（+1 分）！`);
-    } else if (space?.effect === 'arrow' && space.arrowDelta && !alreadyFromArrow && state.powerTriggerDepth < 8) {
+    } else if (space?.effect === 'arrow' && space.arrowDelta && state.powerTriggerDepth < 8) {
       state.powerTriggerDepth += 1;
       addLog(
         state,
@@ -1628,6 +1651,17 @@ function applyPromptResolution(
           `🩴 ${entryLabel(state, ff)} 发动【时空换位】，与 ${entryLabel(state, target)} 互换位置（${posA} ⇄ ${posB}）！`
         );
         notifyPowerTriggered(state, ff.entryId, rng);
+        // Trigger special track spaces & stop effects for both swapped racers
+        if (posB > 0 && posB < TRACKS[state.trackSide].length && state.powerTriggerDepth < 8 && !ff.eliminated && ff.finishedRank === null && !isRaceFinished(state)) {
+          state.powerTriggerDepth += 1;
+          handleSpaceAndStopInteractions(state, ff, posA, true, false, rng);
+          state.powerTriggerDepth -= 1;
+        }
+        if (posA !== posB && posA > 0 && posA < TRACKS[state.trackSide].length && state.powerTriggerDepth < 8 && !target.eliminated && target.finishedRank === null && !isRaceFinished(state)) {
+          state.powerTriggerDepth += 1;
+          handleSpaceAndStopInteractions(state, target, posB, true, false, rng);
+          state.powerTriggerDepth -= 1;
+        }
         enforceHugeBaby(state, rng);
         syncCopycatDynamic(state);
         finishTurnAndAdvance(state, rng);

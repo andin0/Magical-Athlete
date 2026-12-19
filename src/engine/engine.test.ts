@@ -7,6 +7,7 @@ import {
   getPlayerScore,
   moveRacerSteps,
   sanitizeStateForClient,
+  warpRacerTo,
 } from './engine';
 import type { GameState, RacerId } from './types';
 
@@ -246,27 +247,111 @@ describe('Magical Athlete Core Engine', () => {
     expect(res.activeRacers[1].position).toBeGreaterThan(1); // Scoocher advanced
   });
 
-  it('handles Wild Wilds track effects (arrow, star, trip)', () => {
+  it('handles exact Mild Mile (all blank) and Wild Wilds track effects (arrow, star, trip)', () => {
+    // Mild Mile: 0 special spaces between START and FINISH
+    const mild = setupRacingWithRacers(
+      [{ playerId: 'p1', racerId: 'legs' }],
+      'mild'
+    );
+    const afterMild = applyIntent(mild, 'p1', { type: 'ROLL_DICE' }, seqRng([d(1)])).state;
+    expect(afterMild.players[0].chips.bronze1).toBe(0);
+    expect(afterMild.activeRacers[0].position).toBe(1);
+
+    // Wild Wilds: #1 star, #5 trip, #7 +3 (->10), #11 +1 (->12), #13 star, #16 -4 (->12), #17 trip, #23 +2 (->25), #24 -2 (->22), #26 trip
     const state = setupRacingWithRacers(
       [
         { playerId: 'p1', racerId: 'legs' },
         { playerId: 'p2', racerId: 'banana' },
+        { playerId: 'p3', racerId: 'hare' },
       ],
       'wild'
     );
-    // Space 3 on wild is arrow +3 -> landing at 3 moves to 6
-    // Space 5 on wild is star -> +1 bronze1
-    const afterP1 = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, seqRng([d(3)])).state;
-    expect(afterP1.activeRacers[0].position).toBe(6);
+    // p1 lands on #1 (star -> +1 bronze1)
+    const afterP1 = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, seqRng([d(1)])).state;
+    expect(afterP1.activeRacers[0].position).toBe(1);
+    expect(afterP1.players[0].chips.bronze1).toBe(1);
 
+    // p2 lands on #5 (trip -> tripped = true)
     const afterP2 = applyIntent(afterP1, 'p2', { type: 'ROLL_DICE' }, seqRng([d(5)])).state;
     expect(afterP2.activeRacers[1].position).toBe(5);
-    expect(afterP2.players[1].chips.bronze1).toBe(1);
+    expect(afterP2.activeRacers[1].tripped).toBe(true);
 
-    // Space 8 on wild is trip -> landing at 8 trips Legs (6 + 2 = 8)
-    const afterP1Trip = applyIntent(afterP2, 'p1', { type: 'ROLL_DICE' }, seqRng([d(2)])).state;
-    expect(afterP1Trip.activeRacers[0].position).toBe(8);
-    expect(afterP1Trip.activeRacers[0].tripped).toBe(true);
+    // p3 (Hare, +2) rolls 5 -> moves 7 -> lands on #7 (+3 arrow) -> #10
+    const afterP3 = applyIntent(afterP2, 'p3', { type: 'ROLL_DICE' }, seqRng([d(5)])).state;
+    expect(afterP3.activeRacers[2].position).toBe(10);
+  });
+
+  it('triggers special spaces via Centaur kick-back, Huge Baby push, Flip Flop swap, and warps', () => {
+    // 1. Centaur kicks racer back onto #5 (trip)
+    const sCentaur = setupRacingWithRacers(
+      [
+        { playerId: 'p1', racerId: 'centaur' },
+        { playerId: 'p2', racerId: 'legs' },
+        { playerId: 'p3', racerId: 'coach' },
+      ],
+      'wild'
+    );
+    sCentaur.activeRacers[0].position = 6;
+    sCentaur.activeRacers[1].position = 7;
+    sCentaur.activeRacers[2].position = 20;
+    const afterKick = applyIntent(sCentaur, 'p1', { type: 'ROLL_DICE' }, seqRng([d(2)])).state;
+    expect(afterKick.activeRacers[1].position).toBe(5);
+    expect(afterKick.logs.some((l) => l.kind === 'track' && l.message.includes('绊倒岩石'))).toBe(true);
+    expect(afterKick.turn?.activeEntryId).toBe('p3:coach');
+
+    // 2. Huge Baby pushes racer back onto #1 (star)
+    const sBaby = setupRacingWithRacers(
+      [
+        { playerId: 'p1', racerId: 'huge_baby' },
+        { playerId: 'p2', racerId: 'legs' },
+        { playerId: 'p3', racerId: 'coach' },
+      ],
+      'wild'
+    );
+    sBaby.activeRacers[0].position = 1;
+    sBaby.activeRacers[1].position = 2;
+    sBaby.activeRacers[2].position = 20;
+    const afterBaby = applyIntent(sBaby, 'p1', { type: 'ROLL_DICE' }, seqRng([d(1)])).state;
+    expect(afterBaby.activeRacers[1].position).toBe(1);
+    expect(afterBaby.players[1].chips.bronze1).toBe(1);
+
+    // 3. Flip Flop swaps onto #13 (star) and other lands on #5 (trip)
+    const sFlip = setupRacingWithRacers(
+      [
+        { playerId: 'p1', racerId: 'flip_flop' },
+        { playerId: 'p2', racerId: 'legs' },
+        { playerId: 'p3', racerId: 'coach' },
+      ],
+      'wild'
+    );
+    sFlip.activeRacers[0].position = 5;
+    sFlip.activeRacers[1].position = 13;
+    sFlip.activeRacers[2].position = 20;
+    const asked = applyIntent(sFlip, 'p1', { type: 'USE_FLIP_FLOP' }).state;
+    const swapped = applyIntent(asked, 'p1', {
+      type: 'RESOLVE_PROMPT',
+      promptId: asked.pendingPrompts[0].id,
+      choice: 'p2:legs',
+    }).state;
+    expect(swapped.activeRacers[0].position).toBe(13);
+    expect(swapped.players[0].chips.bronze1).toBe(1);
+    expect(swapped.activeRacers[1].position).toBe(5);
+    expect(swapped.logs.some((l) => l.kind === 'track' && l.message.includes('绊倒岩石'))).toBe(true);
+    expect(swapped.turn?.activeEntryId).toBe('p3:coach');
+
+    // 4. warpRacerTo (used by Hypnotist / Third Wheel / Suckerfish) onto #16 (-4 arrow) -> bounces back to #12
+    const sHyp = setupRacingWithRacers(
+      [
+        { playerId: 'p1', racerId: 'hypnotist' },
+        { playerId: 'p2', racerId: 'legs' },
+      ],
+      'wild'
+    );
+    sHyp.activeRacers[0].position = 16;
+    sHyp.activeRacers[1].position = 2;
+    warpRacerTo(sHyp, 'p2:legs', 16, seqRng([d(1)]));
+    expect(sHyp.activeRacers[1].position).toBe(12);
+    expect(sHyp.logs.some((l) => l.kind === 'track' && l.message.includes('箭头格（-4）'))).toBe(true);
   });
 
   it('covers Egg, Twin, Genius, Rocket Scientist, Flip Flop, Blimp, Hare, Gunk, Lackey, Inchworm, Skipper, Heckler, Romantic, Suckerfish, Cheerleader, Hypnotist, Party Animal, Third Wheel, Lovable Loser', () => {
