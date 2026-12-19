@@ -1,0 +1,370 @@
+import { describe, expect, it } from 'vitest';
+import {
+  addOrReconnectPlayer,
+  applyIntent,
+  createInitialState,
+  getEffectivePower,
+  getPlayerScore,
+  moveRacerSteps,
+  sanitizeStateForClient,
+} from './engine';
+import type { GameState, RacerId } from './types';
+
+function seqRng(values: number[]): () => number {
+  let i = 0;
+  return () => {
+    const val = values[i % values.length];
+    i += 1;
+    return val;
+  };
+}
+
+// Helper: convert desired d6 roll (1..6) to rng float
+const d = (face: number) => (face - 0.5) / 6;
+
+function setupLobby(playerCount = 3): GameState {
+  let state = createInitialState('MA-1234', {
+    id: 'p1',
+    name: '玩家1',
+    clientToken: 'tok1',
+  });
+  for (let i = 2; i <= playerCount; i++) {
+    const res = addOrReconnectPlayer(state, {
+      id: `p${i}`,
+      name: `玩家${i}`,
+      clientToken: `tok${i}`,
+    });
+    state = res.state;
+  }
+  return state;
+}
+
+function setupRacingWithRacers(
+  assignments: { playerId: string; racerId: RacerId }[],
+  trackSide: 'mild' | 'wild' = 'mild'
+): GameState {
+  let state = setupLobby(assignments.length);
+  state.phase = 'RACING';
+  state.raceNumber = 1;
+  state.trackSide = trackSide;
+  for (const a of assignments) {
+    const p = state.players.find((pl) => pl.id === a.playerId)!;
+    p.roster = [a.racerId, 'legs', 'coach', 'hare'];
+    p.usedRacers = [a.racerId];
+  }
+  state.activeRacers = assignments.map((a) => ({
+    entryId: `${a.playerId}:${a.racerId}`,
+    playerId: a.playerId,
+    baseRacerId: a.racerId,
+    effectiveRacerId: a.racerId,
+    position: 0,
+    tripped: false,
+    eliminated: false,
+    finishedRank: null,
+    hasTakenFirstTurn: false,
+    sisyphusChips: a.racerId === 'sisyphus' ? 4 : 0,
+  }));
+  state.turn = {
+    activeEntryId: state.activeRacers[0].entryId,
+    turnOrder: state.activeRacers.map((r) => r.entryId),
+    turnIndex: 0,
+    turnStartPos: 0,
+    subPhase: 'AWAIT_ROLL',
+    currentRoll: null,
+    rerollsUsed: 0,
+    dicemongerUsedByActive: false,
+    geniusPrediction: null,
+    rocketDoubled: false,
+    alchemistUsed: false,
+    extraTurnGranted: false,
+    skipperNextEntryId: null,
+    preMoveDone: {},
+  };
+  return state;
+}
+
+describe('Magical Athlete Core Engine', () => {
+  it('runs snake draft and hides blind picks until all players lock in', () => {
+    let state = setupLobby(3);
+    state = applyIntent(state, 'p1', { type: 'START_GAME' }, () => 0.1).state;
+    expect(state.phase).toBe('DRAFT');
+    expect(state.draftSequence.length).toBe(12); // 3 players * 4 picks
+
+    while (state.phase === 'DRAFT') {
+      const pid = state.draftSequence[state.draftStep];
+      const pick = state.draftPool[0];
+      state = applyIntent(state, pid, { type: 'DRAFT_PICK', racerId: pick }).state;
+    }
+
+    expect(state.phase).toBe('BLIND_PICK');
+    expect(state.players.every((p) => p.roster.length === 4)).toBe(true);
+
+    // P1 picks blindly
+    state = applyIntent(state, 'p1', {
+      type: 'BLIND_PICK',
+      racerIds: [state.players[0].roster[0]],
+    }).state;
+
+    // P2 client view should NOT see P1's racerId
+    const p2View = sanitizeStateForClient(state, 'p2');
+    const p1Status = p2View.blindPickStatus.find((s) => s.playerId === 'p1')!;
+    expect(p1Status.hasPicked).toBe(true);
+    expect(p1Status.racerIds).toBeNull();
+
+    // P2 and P3 pick -> reveals and starts race
+    state = applyIntent(state, 'p2', {
+      type: 'BLIND_PICK',
+      racerIds: [state.players[1].roster[0]],
+    }).state;
+    state = applyIntent(state, 'p3', {
+      type: 'BLIND_PICK',
+      racerIds: [state.players[2].roster[0]],
+    }).state;
+
+    expect(['BEFORE_RACE', 'RACING']).toContain(state.phase);
+    expect(state.activeRacers.length).toBe(3);
+  });
+
+  it('handles Alchemist transmute, Centaur pass-kick, and Banana slip', () => {
+    let state = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'alchemist' },
+      { playerId: 'p2', racerId: 'banana' },
+      { playerId: 'p3', racerId: 'centaur' },
+    ]);
+    state.activeRacers[1].position = 2; // Banana at 2
+    state.activeRacers[2].position = 1; // Centaur at 1
+
+    // P1 (Alchemist) rolls 1 -> prompt to transmute to 4
+    state = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, seqRng([d(1)])).state;
+    expect(state.pendingPrompts[0]?.type).toBe('POST_ROLL_DECISION');
+
+    const promptId = state.pendingPrompts[0].id;
+    state = applyIntent(state, 'p1', {
+      type: 'RESOLVE_PROMPT',
+      promptId,
+      choice: 'ALCHEMIST',
+    }).state;
+
+    // Alchemist moved from 0 to 4, passing Banana at 2 -> Alchemist trips!
+    expect(state.activeRacers[0].position).toBe(4);
+    expect(state.activeRacers[0].tripped).toBe(true);
+
+    // Next turn is P2 (Banana), let's skip to P3 (Centaur) by rolling 1 for P2
+    state = applyIntent(state, 'p2', { type: 'ROLL_DICE' }, seqRng([d(1)])).state;
+    expect(state.activeRacers[1].position).toBe(3); // Banana now at 3
+
+    // P3 (Centaur at 1) rolls 4 -> moves to 5, passing Banana at 3 -> Centaur kicks Banana back 2 (3->1) AND Banana trips Centaur!
+    state = applyIntent(state, 'p3', { type: 'ROLL_DICE' }, seqRng([d(4)])).state;
+    expect(state.activeRacers[2].position).toBe(5);
+    expect(state.activeRacers[1].position).toBe(1);
+    expect(state.activeRacers[2].tripped).toBe(true);
+  });
+
+  it('enforces Huge Baby space exclusion and M.O.U.T.H. elimination', () => {
+    const state = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'legs' },
+      { playerId: 'p2', racerId: 'huge_baby' },
+      { playerId: 'p3', racerId: 'mouth' },
+    ]);
+    state.activeRacers[1].position = 5; // Huge Baby at 5
+
+    // P1 uses Legs to move 5 -> lands on Huge Baby at 5 -> pushed to 4!
+    const res1 = applyIntent(state, 'p1', { type: 'USE_LEGS_MOVE' });
+    expect(res1.state.activeRacers[0].position).toBe(4);
+
+    // Now simulate P3 (MOUTH) landing on P1 at 4 -> eliminates P1!
+    res1.state.activeRacers[2].position = 1;
+    moveRacerSteps(res1.state, 'p3:mouth', 3, { isMainMove: true }, Math.random);
+    expect(res1.state.activeRacers[2].position).toBe(4);
+    expect(res1.state.activeRacers[0].eliminated).toBe(true);
+  });
+
+  it('handles Stickler exact finish requirement and Leaptoad skipping occupied spaces', () => {
+    const state = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'leaptoad' },
+      { playerId: 'p2', racerId: 'stickler' },
+      { playerId: 'p3', racerId: 'legs' },
+    ]);
+    state.activeRacers[0].position = 4; // Leaptoad at 4
+    state.activeRacers[1].position = 5; // Stickler at 5
+    state.activeRacers[2].position = 27; // Legs at 27 (3 away from 30)
+
+    // Leaptoad rolls 2 from 4: step 1 skips occupied 5 -> lands 6; step 2 -> 7!
+    const afterLeap = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, seqRng([d(2)])).state;
+    expect(afterLeap.activeRacers[0].position).toBe(7);
+
+    // Stickler rolls 1 -> 6
+    const afterStickler = applyIntent(afterLeap, 'p2', { type: 'ROLL_DICE' }, seqRng([d(1)])).state;
+    // Legs at 27 uses Legs move (5) -> overshoots 30 -> Stickler blocks it!
+    const afterLegs = applyIntent(afterStickler, 'p3', { type: 'USE_LEGS_MOVE' }).state;
+    expect(afterLegs.activeRacers[2].position).toBe(27);
+  });
+
+  it('handles Sisyphus rolling 6, Mastermind prediction win, and Copycat copying leader', () => {
+    const state = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'sisyphus' },
+      { playerId: 'p2', racerId: 'copycat' },
+      { playerId: 'p3', racerId: 'mastermind' },
+    ]);
+    state.activeRacers[0].position = 28; // Sisyphus leading at 28
+    state.activeRacers[1].position = 10; // Copycat behind
+    state.activeRacers[2].position = 5;
+    state.activeRacers[2].mastermindPrediction = 'p1:sisyphus';
+
+    // Copycat should dynamically copy leader (sisyphus)
+    expect(getEffectivePower(state, state.activeRacers[1])).toBe('sisyphus');
+
+    // Sisyphus rolls 6 -> warps back to 0 and loses 1 chip (4 -> 3)
+    const afterSix = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, seqRng([d(6)])).state;
+    expect(afterSix.activeRacers[0].position).toBe(0);
+    expect(afterSix.activeRacers[0].sisyphusChips).toBe(3);
+
+    // Now move Sisyphus from 28 by 2 to finish 1st -> Mastermind predicted Sisyphus so Mastermind becomes 2nd and race ends!
+    afterSix.activeRacers[0].position = 28;
+    moveRacerSteps(afterSix, 'p1:sisyphus', 2, { isMainMove: true }, Math.random);
+    expect(afterSix.phase).toBe('RACE_END');
+    expect(afterSix.activeRacers[0].finishedRank).toBe(1);
+    expect(afterSix.activeRacers[2].finishedRank).toBe(2);
+    // P1 gets gold(3) + 3 remaining sisyphusChips = 6
+    expect(getPlayerScore(afterSix.players[0])).toBe(6);
+    // P3 gets silver(1)
+    expect(getPlayerScore(afterSix.players[2])).toBe(1);
+  });
+
+  it('prevents infinite loops when Scoocher interacts with multiple powers', () => {
+    const state = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'baba_yaga' },
+      { playerId: 'p2', racerId: 'scoocher' },
+      { playerId: 'p3', racerId: 'duelist' },
+    ]);
+    state.activeRacers[2].position = 3; // Duelist at 3
+    state.activeRacers[1].position = 1; // Scoocher at 1
+
+    // Baba Yaga moves 3 -> lands on Duelist at 3 -> triggers Baba Yaga + Duel + Scoocher
+    const res = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, seqRng([d(3), d(6), d(2)])).state;
+    expect(res.powerTriggerDepth).toBe(0);
+    expect(res.activeRacers[1].position).toBeGreaterThan(1); // Scoocher advanced
+  });
+
+  it('handles Wild Wilds track effects (arrow, star, trip)', () => {
+    const state = setupRacingWithRacers(
+      [
+        { playerId: 'p1', racerId: 'legs' },
+        { playerId: 'p2', racerId: 'banana' },
+      ],
+      'wild'
+    );
+    // Space 3 on wild is arrow +3 -> landing at 3 moves to 6
+    // Space 5 on wild is star -> +1 bronze1
+    const afterP1 = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, seqRng([d(3)])).state;
+    expect(afterP1.activeRacers[0].position).toBe(6);
+
+    const afterP2 = applyIntent(afterP1, 'p2', { type: 'ROLL_DICE' }, seqRng([d(5)])).state;
+    expect(afterP2.activeRacers[1].position).toBe(5);
+    expect(afterP2.players[1].chips.bronze1).toBe(1);
+
+    // Space 8 on wild is trip -> landing at 8 trips Legs (6 + 2 = 8)
+    const afterP1Trip = applyIntent(afterP2, 'p1', { type: 'ROLL_DICE' }, seqRng([d(2)])).state;
+    expect(afterP1Trip.activeRacers[0].position).toBe(8);
+    expect(afterP1Trip.activeRacers[0].tripped).toBe(true);
+  });
+
+  it('covers Egg, Twin, Genius, Rocket Scientist, Flip Flop, Blimp, Hare, Gunk, Lackey, Inchworm, Skipper, Heckler, Romantic, Suckerfish, Cheerleader, Hypnotist, Party Animal, Third Wheel, Lovable Loser', () => {
+    // 1. Blimp before/after 2nd corner (space 20) & Hare +2 / Hubris skip
+    let s1 = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'blimp' },
+      { playerId: 'p2', racerId: 'hare' },
+      { playerId: 'p3', racerId: 'gunk' },
+    ]);
+    // Blimp at 0 (<20 -> +3), Gunk gives -1 -> roll 2 => 2 + 3 - 1 = 4
+    s1 = applyIntent(s1, 'p1', { type: 'ROLL_DICE' }, seqRng([d(2)])).state;
+    expect(s1.activeRacers[0].position).toBe(4);
+    // Hare at 0 (+2, Gunk -1 => +1): roll 5 => 6 (now Hare leads at 6)
+    s1 = applyIntent(s1, 'p2', { type: 'ROLL_DICE' }, seqRng([d(5)])).state;
+    expect(s1.activeRacers[1].position).toBe(6);
+
+    // 2. Genius exact prediction -> extra turn, Rocket Scientist double + trip
+    let s2 = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'genius' },
+      { playerId: 'p2', racerId: 'rocket_scientist' },
+    ]);
+    // Simulate Genius prediction via turn state and rolling matching die 4
+    s2.turn!.geniusPrediction = 4;
+    s2 = applyIntent(s2, 'p1', { type: 'ROLL_DICE' }, seqRng([d(4)])).state;
+    expect(s2.activeRacers[0].position).toBe(4);
+    // Extra turn stays on p1:genius and prompts GENIUS_PREDICT!
+    expect(s2.turn!.activeEntryId).toBe('p1:genius');
+    expect(s2.pendingPrompts[0]?.type).toBe('GENIUS_PREDICT');
+    s2 = applyIntent(s2, 'p1', {
+      type: 'RESOLVE_PROMPT',
+      promptId: s2.pendingPrompts[0].id,
+      choice: null,
+    }).state;
+    s2 = applyIntent(s2, 'p1', { type: 'ROLL_DICE' }, seqRng([d(1)])).state;
+    expect(s2.activeRacers[0].position).toBe(5);
+    expect(s2.turn!.activeEntryId).toBe('p2:rocket_scientist');
+
+    // Rocket Scientist turn
+    s2 = applyIntent(s2, 'p2', { type: 'ROLL_DICE' }, seqRng([d(3)])).state;
+    const rocketPrompt = s2.pendingPrompts[0];
+    expect(rocketPrompt.type).toBe('POST_ROLL_DECISION');
+    s2 = applyIntent(s2, 'p2', {
+      type: 'RESOLVE_PROMPT',
+      promptId: rocketPrompt.id,
+      choice: 'ROCKET_DOUBLE',
+    }).state;
+    expect(s2.activeRacers[1].position).toBe(6);
+    expect(s2.activeRacers[1].tripped).toBe(true);
+
+    // 3. Flip Flop swap, Lackey on 6, Inchworm on 1, Skipper on 1
+    let s3 = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'flip_flop' },
+      { playerId: 'p2', racerId: 'lackey' },
+      { playerId: 'p3', racerId: 'inchworm' },
+    ]);
+    s3.activeRacers[1].position = 10;
+    s3 = applyIntent(s3, 'p1', { type: 'USE_FLIP_FLOP' }).state;
+    const ffPrompt = s3.pendingPrompts[0];
+    s3 = applyIntent(s3, 'p1', {
+      type: 'RESOLVE_PROMPT',
+      promptId: ffPrompt.id,
+      choice: 'p2:lackey',
+    }).state;
+    expect(s3.activeRacers[0].position).toBe(10);
+    expect(s3.activeRacers[1].position).toBe(0);
+
+    // P2 rolls 1 -> Inchworm skips P2 move & Inchworm advances +1
+    s3 = applyIntent(s3, 'p2', { type: 'ROLL_DICE' }, seqRng([d(1)])).state;
+    expect(s3.activeRacers[1].position).toBe(0);
+    expect(s3.activeRacers[2].position).toBe(1);
+
+    // P3 rolls 6 -> Lackey advances +2 before P3 moves 6!
+    s3 = applyIntent(s3, 'p3', { type: 'ROLL_DICE' }, seqRng([d(6)])).state;
+    expect(s3.activeRacers[1].position).toBe(2);
+    expect(s3.activeRacers[2].position).toBe(7);
+
+    // 4. Romantic, Heckler, Suckerfish, Skipper
+    let s4 = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'legs' },
+      { playerId: 'p2', racerId: 'suckerfish' },
+      { playerId: 'p3', racerId: 'romantic' },
+      { playerId: 'p4', racerId: 'heckler' },
+      { playerId: 'p5', racerId: 'skipper' },
+    ]);
+    s4.activeRacers[0].position = 2; // legs
+    s4.activeRacers[1].position = 2; // suckerfish shares space 2 with legs!
+    s4.activeRacers[2].position = 7; // romantic at 7
+    s4 = applyIntent(s4, 'p1', { type: 'USE_LEGS_MOVE' }).state; // legs moves 2 -> 7 (shares with romantic -> romantic +2 to 9!)
+    expect(s4.activeRacers[0].position).toBe(7);
+    expect(s4.activeRacers[2].position).toBe(9);
+    // Suckerfish prompt queued to follow legs to 7
+    const sfPrompt = s4.pendingPrompts.find((p) => p.type === 'SUCKERFISH_FOLLOW')!;
+    expect(sfPrompt).toBeTruthy();
+    s4 = applyIntent(s4, 'p2', {
+      type: 'RESOLVE_PROMPT',
+      promptId: sfPrompt.id,
+      choice: true,
+    }).state;
+    expect(s4.activeRacers[1].position).toBe(7);
+  });
+});

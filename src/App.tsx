@@ -1,0 +1,355 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, Copy, Check, LogOut, AlertCircle, X } from 'lucide-react';
+import {
+  addOrReconnectPlayer,
+  applyIntent,
+  createInitialState,
+  sanitizeStateForClient,
+} from './engine/engine';
+import { ALL_RACER_IDS } from './engine/racers';
+import type { ClientGameView, GameIntent, GameState } from './engine/types';
+import {
+  GameClient,
+  GameHost,
+  loadSavedHostState,
+} from './network/p2p';
+import {
+  generateRoomCode,
+  getOrCreateClientToken,
+  type IceServerConfig,
+} from './network/protocol';
+import { ActionPanel } from './components/ActionPanel';
+import { BlindPickModal } from './components/BlindPickModal';
+import { DiceRollOverlay } from './components/DiceRollOverlay';
+import { DraftBoard } from './components/DraftBoard';
+import { Lobby } from './components/Lobby';
+import { PlayerHud } from './components/PlayerHud';
+import { RaceLog } from './components/RaceLog';
+import { RaceTrack } from './components/RaceTrack';
+import { RacerCard } from './components/RacerCard';
+
+type AppMode = 'home' | 'host' | 'client' | 'local';
+
+function getSmartLocalActor(view: ClientGameView, fallbackId: string): string {
+  if (view.phase === 'DRAFT') {
+    return view.draftSequence[view.draftStep] ?? fallbackId;
+  }
+  if (view.phase === 'BLIND_PICK') {
+    const waiting = view.blindPickStatus.find((s) => !s.hasPicked);
+    return waiting?.playerId ?? fallbackId;
+  }
+  if (view.pendingPrompts.length > 0) {
+    return view.pendingPrompts[0].playerId;
+  }
+  if (view.phase === 'RACING' && view.turn) {
+    const active = view.activeRacers.find((r) => r.entryId === view.turn!.activeEntryId);
+    if (active) return active.playerId;
+  }
+  return fallbackId;
+}
+
+export function App() {
+  const initialRoomFromUrl = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('room')?.toUpperCase() ?? '';
+  }, []);
+
+  const [mode, setMode] = useState<AppMode>('home');
+  const [view, setView] = useState<ClientGameView | null>(null);
+  const [localState, setLocalState] = useState<GameState | null>(null);
+  const [localSeatId, setLocalSeatId] = useState<string>('p1');
+  const [statusText, setStatusText] = useState<string>('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showCodex, setShowCodex] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+
+  const hostRef = useRef<GameHost | null>(null);
+  const clientRef = useRef<GameClient | null>(null);
+  const clientToken = useMemo(() => getOrCreateClientToken(), []);
+
+  useEffect(() => {
+    return () => {
+      hostRef.current?.destroy();
+      clientRef.current?.destroy();
+    };
+  }, []);
+
+  const showError = (msg: string) => {
+    setErrorMsg(msg);
+    window.setTimeout(() => {
+      setErrorMsg((cur) => (cur === msg ? null : cur));
+    }, 4500);
+  };
+
+  const handleCreateHost = (name: string, turn?: IceServerConfig) => {
+    hostRef.current?.destroy();
+    clientRef.current?.destroy();
+
+    const roomCode = generateRoomCode();
+    const saved = loadSavedHostState(roomCode);
+
+    const host = new GameHost(
+      roomCode,
+      name,
+      clientToken,
+      {
+        onStateChange: (nextView) => setView(nextView),
+        onStatusChange: (_st, detail) => {
+          if (detail) setStatusText(detail);
+        },
+        onError: showError,
+      },
+      saved ?? undefined
+    );
+
+    hostRef.current = host;
+    setMode('host');
+    host.start(turn);
+  };
+
+  const handleJoinRoom = (roomCode: string, name: string, turn?: IceServerConfig) => {
+    hostRef.current?.destroy();
+    clientRef.current?.destroy();
+
+    const client = new GameClient(clientToken, {
+      onStateChange: (nextView) => setView(nextView),
+      onStatusChange: (_st, detail) => {
+        if (detail) setStatusText(detail);
+      },
+      onError: showError,
+    });
+
+    clientRef.current = client;
+    setMode('client');
+    client.connect(roomCode, name, turn);
+  };
+
+  const handleStartLocalSandbox = (playerCount: number) => {
+    hostRef.current?.destroy();
+    clientRef.current?.destroy();
+
+    let st = createInitialState('LOCAL', {
+      id: 'p1',
+      name: '玩家 1',
+      clientToken: 'local_1',
+    });
+    for (let i = 2; i <= playerCount; i++) {
+      st = addOrReconnectPlayer(st, {
+        id: `p${i}`,
+        name: `玩家 ${i}`,
+        clientToken: `local_${i}`,
+      }).state;
+    }
+
+    setLocalState(st);
+    setLocalSeatId('p1');
+    setView(sanitizeStateForClient(st, 'p1'));
+    setStatusText(`本地同屏模式 (${playerCount} 人)`);
+    setMode('local');
+  };
+
+  const handleLeave = () => {
+    hostRef.current?.destroy();
+    hostRef.current = null;
+    clientRef.current?.destroy();
+    clientRef.current = null;
+    setMode('home');
+    setView(null);
+    setLocalState(null);
+    setStatusText('');
+  };
+
+  const handleSendIntent = (intent: GameIntent) => {
+    if (mode === 'host') {
+      hostRef.current?.sendHostIntent(intent);
+    } else if (mode === 'client') {
+      clientRef.current?.sendIntent(intent);
+    } else if (mode === 'local' && localState) {
+      const currentView = sanitizeStateForClient(localState, localSeatId);
+      const actorId =
+        intent.type === 'START_GAME' ||
+        intent.type === 'NEXT_RACE' ||
+        intent.type === 'RESTART_GAME' ||
+        intent.type === 'FORCE_SKIP_PROMPT'
+          ? 'p1'
+          : getSmartLocalActor(currentView, localSeatId);
+
+      const res = applyIntent(localState, actorId, intent);
+      if (res.error) {
+        showError(res.error);
+        return;
+      }
+      setLocalState(res.state);
+      const nextPreview = sanitizeStateForClient(res.state, actorId);
+      const nextActor = getSmartLocalActor(nextPreview, 'p1');
+      setLocalSeatId(nextActor);
+      setView(sanitizeStateForClient(res.state, nextActor));
+    }
+  };
+
+  // Keep local view synced if user clicks a seat manually in local mode
+  const activeControlPlayerId =
+    mode === 'local' && view
+      ? getSmartLocalActor(view, localSeatId)
+      : view?.myPlayerId ?? null;
+
+  const displayedView =
+    mode === 'local' && localState
+      ? sanitizeStateForClient(localState, activeControlPlayerId)
+      : view;
+
+  if (mode === 'home' || !displayedView || displayedView.phase === 'LOBBY') {
+    return (
+      <>
+        <Lobby
+          mode={mode}
+          view={displayedView}
+          statusText={statusText}
+          initialRoomCode={initialRoomFromUrl}
+          onCreateHost={handleCreateHost}
+          onJoinRoom={handleJoinRoom}
+          onStartLocalSandbox={handleStartLocalSandbox}
+          onSendIntent={handleSendIntent}
+          onLeave={handleLeave}
+        />
+        {errorMsg && (
+          <div className="fixed bottom-4 right-4 z-50 bg-rose-600 text-white px-4 py-3 rounded-2xl shadow-lg flex items-center gap-2 text-xs font-bold">
+            <AlertCircle className="w-4 h-4" />
+            {errorMsg}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  const isHostOrLocal = mode === 'host' || mode === 'local';
+  const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${displayedView.roomId}`;
+
+  return (
+    <div className="min-h-screen bg-amber-50/70 pb-10">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b-2 border-amber-200 px-4 py-2.5">
+        <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <span className="font-black text-lg text-slate-900">🏆 胡闹运动会</span>
+            <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-300">
+              {mode === 'local' ? '本地试玩模式' : `房间 ${displayedView.roomId}`}
+            </span>
+            {mode === 'host' && (
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(inviteUrl);
+                  setCopiedInvite(true);
+                  setTimeout(() => setCopiedInvite(false), 1800);
+                }}
+                className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+              >
+                {copiedInvite ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedInvite ? '已复制' : '邀请链接'}
+              </button>
+            )}
+            {mode === 'local' && (
+              <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+                当前操作视角：{displayedView.players.find((p) => p.id === activeControlPlayerId)?.name}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowCodex(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-sky-100 hover:bg-sky-200 text-sky-900 cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5" /> 36 位选手图鉴
+            </button>
+            <button
+              type="button"
+              onClick={handleLeave}
+              className="inline-flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" /> 退出
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      {displayedView.phase === 'DRAFT' && (
+        <DraftBoard
+          view={displayedView}
+          activeControlPlayerId={activeControlPlayerId}
+          onSendIntent={handleSendIntent}
+        />
+      )}
+
+      {displayedView.phase === 'BLIND_PICK' && (
+        <BlindPickModal
+          view={displayedView}
+          activeControlPlayerId={activeControlPlayerId}
+          onSendIntent={handleSendIntent}
+        />
+      )}
+
+      {(displayedView.phase === 'BEFORE_RACE' ||
+        displayedView.phase === 'RACING' ||
+        displayedView.phase === 'RACE_END' ||
+        displayedView.phase === 'GAME_OVER') && (
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-5 pt-4 space-y-4">
+          <RaceTrack view={displayedView} />
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            <div className="lg:col-span-5">
+              <ActionPanel
+                view={displayedView}
+                activeControlPlayerId={activeControlPlayerId}
+                isHostOrLocal={isHostOrLocal}
+                onSendIntent={handleSendIntent}
+              />
+            </div>
+            <div className="lg:col-span-3">
+              <PlayerHud view={displayedView} />
+            </div>
+            <div className="lg:col-span-4">
+              <RaceLog logs={displayedView.logs} />
+            </div>
+          </div>
+          <DiceRollOverlay logs={displayedView.logs} raceNumber={displayedView.raceNumber} />
+        </div>
+      )}
+
+      {/* Codex Modal */}
+      {showCodex && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-5xl w-full max-h-[85vh] flex flex-col shadow-2xl border-2 border-amber-200">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+              <h2 className="text-lg font-black text-slate-900">📖 胡闹运动会全 36 位选手技能图鉴</h2>
+              <button
+                type="button"
+                onClick={() => setShowCodex(false)}
+                className="p-1.5 rounded-xl hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {ALL_RACER_IDS.map((rid) => (
+                <RacerCard key={rid} racerId={rid} />
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Error Toast */}
+      {errorMsg && (
+        <div className="fixed bottom-4 right-4 z-50 bg-rose-600 text-white px-4 py-3 rounded-2xl shadow-lg flex items-center gap-2 text-xs font-bold">
+          <AlertCircle className="w-4 h-4" />
+          {errorMsg}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
