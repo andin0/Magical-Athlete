@@ -6,10 +6,13 @@ interface RaceLogProps {
 }
 
 export const RaceLog: React.FC<RaceLogProps> = ({ logs }) => {
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = listRef.current;
+    if (!el) return;
+    // Scroll ONLY inside the log container (never scroll the outer browser window!)
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [logs.length]);
 
   const kindColor = (kind: LogEntry['kind']) => {
@@ -32,7 +35,7 @@ export const RaceLog: React.FC<RaceLogProps> = ({ logs }) => {
   return (
     <div className="bg-white rounded-3xl border-2 border-slate-200 p-4 shadow-sm flex flex-col h-[340px]">
       <h3 className="text-sm font-black text-slate-900 mb-2.5">赛场实时播报</h3>
-      <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
+      <div ref={listRef} className="flex-1 overflow-y-auto space-y-1.5 pr-1">
         {logs.map((entry) => (
           <div
             key={entry.id}
@@ -41,7 +44,6 @@ export const RaceLog: React.FC<RaceLogProps> = ({ logs }) => {
             {entry.message}
           </div>
         ))}
-        <div ref={bottomRef} />
       </div>
     </div>
   );
