@@ -491,6 +491,48 @@ describe('Magical Athlete Core Engine', () => {
     expect(afterLegs.activeRacers[1].position).toBe(10); // Scoocher did NOT move after race ended!
   });
 
+  it('alternates Romantic -> Scoocher -> Suckerfish -> Scoocher (1-3-2-3, never 1-2-3-3)', () => {
+    const state = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'romantic' },
+      { playerId: 'p2', racerId: 'suckerfish' },
+      { playerId: 'p3', racerId: 'scoocher' },
+    ]);
+    state.activeRacers[0].position = 13; // romantic at #13
+    state.activeRacers[1].position = 13; // suckerfish at #13
+    state.activeRacers[2].position = 20; // scoocher far ahead at #20 (won't collide at #17)
+
+    // Step 1: Romantic rolls 2 -> moves 13 -> 15; queues Suckerfish prompt to follow to #15
+    const afterRomRoll = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, seqRng([d(2)])).state;
+    expect(afterRomRoll.pendingPrompts[0]?.type).toBe('SUCKERFISH_FOLLOW');
+
+    // Step 2: Suckerfish follows 13 -> 15 (onto Romantic!)
+    const prevLogCount = afterRomRoll.logs.length;
+    const afterFollow = applyIntent(afterRomRoll, 'p2', {
+      type: 'RESOLVE_PROMPT',
+      promptId: afterRomRoll.pendingPrompts[0].id,
+      choice: true,
+    }).state;
+
+    const newPowerLogs = afterFollow.logs
+      .slice(prevLogCount)
+      .filter((l) => l.kind === 'power')
+      .map((l) =>
+        l.message.includes('吸附搭车')
+          ? '2:suckerfish'
+          : l.message.includes('二人世界')
+          ? '1:romantic'
+          : l.message.includes('顺风蹭步')
+          ? '3:scoocher'
+          : l.message
+      );
+
+    // Must alternate: Suckerfish (2) -> Scoocher (3) -> Romantic (1) -> Scoocher (3)
+    expect(newPowerLogs).toEqual(['2:suckerfish', '3:scoocher', '1:romantic', '3:scoocher']);
+    expect(afterFollow.activeRacers[0].position).toBe(17); // romantic moved 15 -> 17
+    expect(afterFollow.activeRacers[1].position).toBe(15); // suckerfish at 15
+    expect(afterFollow.activeRacers[2].position).toBe(22); // scoocher moved 20 -> 21 -> 22
+  });
+
   it('covers Egg, Twin, Genius, Rocket Scientist, Flip Flop, Blimp, Hare, Gunk, Lackey, Inchworm, Skipper, Heckler, Romantic, Suckerfish, Cheerleader, Hypnotist, Party Animal, Third Wheel, Lovable Loser', () => {
     // 1. Blimp before/after 2nd corner (space 20) & Hare +2 / Hubris skip
     let s1 = setupRacingWithRacers([

@@ -440,7 +440,13 @@ function concludeCurrentRace(state: GameState) {
   );
 }
 
-export function warpRacerTo(state: GameState, entryId: string, targetSpace: number, rng: RngFn) {
+export function warpRacerTo(
+  state: GameState,
+  entryId: string,
+  targetSpace: number,
+  rng: RngFn,
+  afterTrackSpace?: () => void
+) {
   const racer = state.activeRacers.find((r) => r.entryId === entryId);
   if (!racer || racer.eliminated || racer.finishedRank !== null || isRaceFinished(state)) return;
 
@@ -454,12 +460,22 @@ export function warpRacerTo(state: GameState, entryId: string, targetSpace: numb
     return;
   }
 
+  let fired = false;
+  const fireOnce = () => {
+    if (!fired && afterTrackSpace && !isRaceFinished(state)) {
+      fired = true;
+      afterTrackSpace();
+    }
+  };
+
   if (clamped > 0 && state.powerTriggerDepth < 8) {
     state.powerTriggerDepth += 1;
-    handleSpaceAndStopInteractions(state, racer, prevPos, true, false, rng);
+    handleSpaceAndStopInteractions(state, racer, prevPos, true, false, rng, fireOnce);
     state.powerTriggerDepth -= 1;
+    fireOnce();
   } else {
     enforceHugeBaby(state, rng);
+    fireOnce();
   }
   syncCopycatDynamic(state);
 }
@@ -678,7 +694,8 @@ function handleSpaceAndStopInteractions(
   _startPos: number,
   allowTrackSpace: boolean,
   _alreadyFromArrow: boolean,
-  rng: RngFn
+  rng: RngFn,
+  afterTrackSpace?: () => void
 ) {
   if (isRaceFinished(state) || mover.eliminated || mover.finishedRank !== null) return;
   const track = TRACKS[state.trackSide];
@@ -704,6 +721,10 @@ function handleSpaceAndStopInteractions(
       state.powerTriggerDepth -= 1;
       return; // After arrow displacement, stop handling happened at destination
     }
+  }
+
+  if (afterTrackSpace) {
+    afterTrackSpace();
   }
 
   if (isRaceFinished(state) || mover.eliminated || mover.finishedRank !== null) return;
@@ -1790,9 +1811,11 @@ function applyPromptResolution(
           'power',
           `🐟 ${entryLabel(state, sf)} 发动【吸附搭车】，紧跟着 ${entryLabel(state, leader)} 移动到第 ${dest} 格！`
         );
-        // Move Suckerfish FIRST so it shares the destination space when reactive powers (e.g. Scoocher) fire!
-        warpRacerTo(state, sf.entryId, dest, rng);
-        notifyPowerTriggered(state, sf.entryId, rng);
+        // Move Suckerfish FIRST, then fire its Scoocher reaction BEFORE stop-space racer triggers (e.g. Romantic)
+        // so chains alternate cleanly: [Suckerfish -> Scoocher] -> [Romantic -> Scoocher] instead of [Suckerfish -> Romantic -> Scoocher -> Scoocher]!
+        warpRacerTo(state, sf.entryId, dest, rng, () => {
+          notifyPowerTriggered(state, sf.entryId, rng);
+        });
       }
       return null;
     }
