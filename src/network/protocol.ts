@@ -69,3 +69,48 @@ export function getOrCreateClientToken(): string {
   localStorage.setItem(key, fresh);
   return fresh;
 }
+
+export interface SavedSession {
+  mode: 'host' | 'client';
+  roomCode: string;
+  playerName: string;
+  savedAt: number;
+}
+
+const SESSION_KEY = 'ma_last_session';
+
+export function saveActiveSession(session: Omit<SavedSession, 'savedAt'>) {
+  try {
+    const payload: SavedSession = { ...session, savedAt: Date.now() };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadActiveSession(): SavedSession | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedSession;
+    if (!parsed || !parsed.roomCode || (parsed.mode !== 'host' && parsed.mode !== 'client')) {
+      return null;
+    }
+    // Expire stale sessions older than 12 hours
+    if (Date.now() - (parsed.savedAt ?? 0) > 12 * 60 * 60 * 1000) {
+      localStorage.removeItem(SESSION_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function clearActiveSession() {
+  try {
+    localStorage.removeItem(SESSION_KEY);
+  } catch {
+    // ignore
+  }
+}

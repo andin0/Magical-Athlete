@@ -28,6 +28,10 @@ export class GameHost {
   private connections = new Map<string, { conn: DataConnection; playerId: string; clientToken: string }>();
   private callbacks: HostCallbacks;
   private storageKey: string;
+  private destroyed = false;
+  private idRetryCount = 0;
+  private retryTimer: number | null = null;
+  private customTurn?: IceServerConfig;
 
   constructor(
     roomCode: string,
@@ -54,25 +58,69 @@ export class GameHost {
     }
   }
 
+  getRoomCode(): string {
+    return this.state.roomId;
+  }
+
   start(customTurn?: IceServerConfig) {
+    this.customTurn = customTurn;
+    this.destroyed = false;
+    this.idRetryCount = 0;
+    // Emit & persist immediately so refreshing right away keeps the room intact
+    this.persist();
+    this.emitHostView();
+    this.connectPeer();
+  }
+
+  private connectPeer() {
+    if (this.destroyed) return;
     this.callbacks.onStatusChange('connecting', '正在连接 PeerJS 信令服务器...');
-    const iceServers = customTurn ? [...DEFAULT_ICE_SERVERS, customTurn] : DEFAULT_ICE_SERVERS;
+    const iceServers = this.customTurn
+      ? [...DEFAULT_ICE_SERVERS, this.customTurn]
+      : DEFAULT_ICE_SERVERS;
     const peerId = roomCodeToPeerId(this.state.roomId);
 
-    this.peer = new Peer(peerId, {
+    this.peer?.destroy();
+    const peer = new Peer(peerId, {
       config: { iceServers },
     });
+    this.peer = peer;
 
-    this.peer.on('open', () => {
+    peer.on('open', () => {
+      if (this.destroyed) return;
+      this.idRetryCount = 0;
       this.callbacks.onStatusChange('ready', `房间已就绪：${this.state.roomId}`);
+      this.persist();
       this.emitHostView();
     });
 
-    this.peer.on('connection', (conn) => {
+    peer.on('connection', (conn) => {
       this.handleIncomingConnection(conn);
     });
 
-    this.peer.on('error', (err) => {
+    peer.on('disconnected', () => {
+      if (this.destroyed) return;
+      // Try reconnecting to signaling server without losing existing WebRTC channels
+      try {
+        peer.reconnect();
+      } catch {
+        // ignore
+      }
+    });
+
+    peer.on('error', (err: { type?: string; message: string }) => {
+      if (this.destroyed) return;
+      // When host refreshes quickly, PeerJS cloud may hold the old room peer ID briefly
+      if (err.type === 'unavailable-id' && this.idRetryCount < 6) {
+        this.idRetryCount += 1;
+        this.callbacks.onStatusChange(
+          'connecting',
+          `正在恢复房主频道（${this.idRetryCount}/6）...`
+        );
+        if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+        this.retryTimer = window.setTimeout(() => this.connectPeer(), 1600);
+        return;
+      }
       this.callbacks.onStatusChange('error', `PeerJS 错误：${err.message}`);
       this.callbacks.onError(`连接异常：${err.message}`);
     });
@@ -90,6 +138,19 @@ export class GameHost {
           conn.send({ type: 'ERROR', message: res.error } satisfies HostToClientMessage);
           return;
         }
+
+        // Remove & close any old ghost connection entries belonging to the same playerId
+        for (const [peerKey, existingEntry] of Array.from(this.connections.entries())) {
+          if (existingEntry.playerId === res.playerId && peerKey !== conn.peer) {
+            this.connections.delete(peerKey);
+            try {
+              existingEntry.conn.close();
+            } catch {
+              // ignore
+            }
+          }
+        }
+
         this.state = res.state;
         this.connections.set(conn.peer, {
           conn,
@@ -117,8 +178,15 @@ export class GameHost {
 
     conn.on('close', () => {
       const entry = this.connections.get(conn.peer);
-      if (entry) {
-        this.connections.delete(conn.peer);
+      // Only act if this exact connection is still the registered one
+      if (!entry || entry.conn !== conn) return;
+      this.connections.delete(conn.peer);
+
+      // Don't mark player disconnected if they already reconnected on a newer connection!
+      const stillConnected = Array.from(this.connections.values()).some(
+        (item) => item.playerId === entry.playerId
+      );
+      if (!stillConnected) {
         this.state = markPlayerDisconnected(this.state, entry.playerId);
         this.persist();
         this.broadcastState();
@@ -170,8 +238,17 @@ export class GameHost {
   }
 
   destroy() {
+    this.destroyed = true;
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
     for (const { conn } of this.connections.values()) {
-      conn.close();
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
     }
     this.connections.clear();
     this.peer?.destroy();
@@ -190,6 +267,12 @@ export class GameClient {
   private conn: DataConnection | null = null;
   private myPlayerId: string | null = null;
   private pingTimer: number | null = null;
+  private retryTimer: number | null = null;
+  private retryCount = 0;
+  private destroyed = false;
+  private roomCode = '';
+  private playerName = '';
+  private customTurn?: IceServerConfig;
   private callbacks: ClientCallbacks;
   private clientToken: string;
 
@@ -199,22 +282,46 @@ export class GameClient {
   }
 
   connect(roomCode: string, playerName: string, customTurn?: IceServerConfig) {
-    this.callbacks.onStatusChange('connecting', `正在加入房间 ${roomCode}...`);
-    const iceServers = customTurn ? [...DEFAULT_ICE_SERVERS, customTurn] : DEFAULT_ICE_SERVERS;
+    this.roomCode = roomCode.trim().toUpperCase();
+    this.playerName = playerName;
+    this.customTurn = customTurn;
+    this.destroyed = false;
+    this.retryCount = 0;
+    this.openConnection();
+  }
 
-    this.peer = new Peer({
+  private openConnection() {
+    if (this.destroyed) return;
+    this.clearTimers();
+    this.callbacks.onStatusChange(
+      'connecting',
+      this.retryCount > 0
+        ? `正在尝试重连房间 ${this.roomCode}（${this.retryCount}/5）...`
+        : `正在加入房间 ${this.roomCode}...`
+    );
+
+    const iceServers = this.customTurn
+      ? [...DEFAULT_ICE_SERVERS, this.customTurn]
+      : DEFAULT_ICE_SERVERS;
+
+    this.peer?.destroy();
+    const peer = new Peer({
       config: { iceServers },
     });
+    this.peer = peer;
 
-    this.peer.on('open', () => {
-      const hostPeerId = roomCodeToPeerId(roomCode);
-      const conn = this.peer!.connect(hostPeerId, { reliable: true });
+    peer.on('open', () => {
+      if (this.destroyed) return;
+      const hostPeerId = roomCodeToPeerId(this.roomCode);
+      const conn = peer.connect(hostPeerId, { reliable: true });
       this.conn = conn;
 
       conn.on('open', () => {
+        if (this.destroyed) return;
+        this.retryCount = 0;
         conn.send({
           type: 'JOIN',
-          name: playerName,
+          name: this.playerName,
           clientToken: this.clientToken,
         } satisfies ClientToHostMessage);
 
@@ -222,14 +329,15 @@ export class GameClient {
           if (conn.open) {
             conn.send({ type: 'PING' } satisfies ClientToHostMessage);
           }
-        }, 15000);
+        }, 12000);
       });
 
       conn.on('data', (raw) => {
         const msg = raw as HostToClientMessage;
         if (msg.type === 'WELCOME') {
           this.myPlayerId = msg.playerId;
-          this.callbacks.onStatusChange('ready', `已连接到房间 ${roomCode}`);
+          this.retryCount = 0;
+          this.callbacks.onStatusChange('ready', `已连接到房间 ${this.roomCode}`);
           this.callbacks.onStateChange(msg.state, msg.playerId);
         } else if (msg.type === 'STATE_SYNC') {
           const pid = this.myPlayerId ?? msg.state.myPlayerId ?? '';
@@ -240,23 +348,51 @@ export class GameClient {
       });
 
       conn.on('close', () => {
-        this.callbacks.onStatusChange('error', '与房主的连接已断开，可刷新重连。');
+        if (this.destroyed || this.conn !== conn) return;
+        this.scheduleReconnect('与房主的连接已断开，正在自动重连...');
       });
 
       conn.on('error', (err) => {
+        if (this.destroyed) return;
         this.callbacks.onStatusChange('error', `数据通道错误：${err.message}`);
       });
     });
 
-    this.peer.on('error', (err) => {
+    peer.on('error', (err: { type?: string; message: string }) => {
+      if (this.destroyed) return;
+      // Retry when host is temporarily refreshing or signaling hiccups
+      if (
+        (err.type === 'peer-unavailable' ||
+          err.type === 'network' ||
+          err.type === 'server-error' ||
+          err.type === 'socket-error') &&
+        this.retryCount < 5
+      ) {
+        this.scheduleReconnect(`暂未连上房主，正在重试...`);
+        return;
+      }
       this.callbacks.onStatusChange('error', `无法连接房间：${err.message}`);
       this.callbacks.onError(`连接失败：${err.message}`);
     });
   }
 
+  private scheduleReconnect(reason: string) {
+    if (this.destroyed) return;
+    if (this.retryCount >= 5) {
+      this.callbacks.onStatusChange('error', '与房主的连接已断开，可点击重连或刷新页面重试。');
+      return;
+    }
+    this.retryCount += 1;
+    this.callbacks.onStatusChange('connecting', `${reason}（${this.retryCount}/5）`);
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = window.setTimeout(() => {
+      this.openConnection();
+    }, 2000);
+  }
+
   sendIntent(intent: GameIntent) {
     if (!this.conn || !this.conn.open) {
-      this.callbacks.onError('尚未连接到房主。');
+      this.callbacks.onError('尚未连接到房主，正在重连中...');
       return;
     }
     this.conn.send({
@@ -266,12 +402,25 @@ export class GameClient {
     } satisfies ClientToHostMessage);
   }
 
-  destroy() {
+  private clearTimers() {
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
     }
-    this.conn?.close();
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+
+  destroy() {
+    this.destroyed = true;
+    this.clearTimers();
+    try {
+      this.conn?.close();
+    } catch {
+      // ignore
+    }
     this.conn = null;
     this.peer?.destroy();
     this.peer = null;
@@ -285,5 +434,13 @@ export function loadSavedHostState(roomCode: string): GameState | null {
     return JSON.parse(raw) as GameState;
   } catch {
     return null;
+  }
+}
+
+export function clearSavedHostState(roomCode: string) {
+  try {
+    localStorage.removeItem(`ma_host_state_${roomCode}`);
+  } catch {
+    // ignore
   }
 }

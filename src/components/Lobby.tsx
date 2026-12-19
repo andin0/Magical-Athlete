@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
 import { Copy, Check, Play, Users, Wifi, MonitorSmartphone, Settings2 } from 'lucide-react';
 import type { ClientGameView, GameIntent } from '../engine/types';
-import type { IceServerConfig } from '../network/protocol';
+import type { IceServerConfig, SavedSession } from '../network/protocol';
 
 interface LobbyProps {
   mode: 'home' | 'host' | 'client' | 'local';
   view: ClientGameView | null;
   statusText: string;
   initialRoomCode: string;
+  resumeSession?: SavedSession | null;
+  onResumeSession?: (session: SavedSession) => void;
+  onDismissResume?: () => void;
   onCreateHost: (name: string, turn?: IceServerConfig) => void;
   onJoinRoom: (roomCode: string, name: string, turn?: IceServerConfig) => void;
   onStartLocalSandbox: (playerCount: number) => void;
@@ -20,6 +23,9 @@ export const Lobby: React.FC<LobbyProps> = ({
   view,
   statusText,
   initialRoomCode,
+  resumeSession,
+  onResumeSession,
+  onDismissResume,
   onCreateHost,
   onJoinRoom,
   onStartLocalSandbox,
@@ -50,6 +56,31 @@ export const Lobby: React.FC<LobbyProps> = ({
     localStorage.setItem('ma_player_name', val);
   };
 
+  if ((mode === 'client' || mode === 'host') && !view) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-amber-100 via-orange-50 to-sky-100">
+        <div className="w-full max-w-md bg-white/95 backdrop-blur rounded-3xl shadow-xl border-2 border-amber-200 p-8 text-center space-y-4">
+          <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-100 border-2 border-amber-300 flex items-center justify-center text-2xl animate-bounce-subtle">
+            🔄
+          </div>
+          <h2 className="text-lg font-black text-slate-900">
+            {mode === 'host' ? '正在恢复房间...' : '正在连接 / 重连房间...'}
+          </h2>
+          <p className="text-xs font-semibold text-slate-600 leading-relaxed">
+            {statusText || '正在建立 P2P 连接，请稍候...'}
+          </p>
+          <button
+            type="button"
+            onClick={onLeave}
+            className="mt-2 px-5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+          >
+            取消并返回大厅
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (mode === 'home' || !view) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-amber-100 via-orange-50 to-sky-100">
@@ -65,6 +96,36 @@ export const Lobby: React.FC<LobbyProps> = ({
               无需搭服务器！房主创建房间后把邀请链接发给朋友，即可远程开跑 4 场双面赛道混战。
             </p>
           </div>
+
+          {resumeSession && onResumeSession && (
+            <div className="mb-6 rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm text-emerald-950 font-bold">
+                🔄 检测到未完成的对局：房间{' '}
+                <span className="font-mono bg-white px-2 py-0.5 rounded border border-emerald-300">
+                  {resumeSession.roomCode}
+                </span>
+                （{resumeSession.mode === 'host' ? '房主' : resumeSession.playerName}）
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onResumeSession(resumeSession)}
+                  className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  一键重连回到对局
+                </button>
+                {onDismissResume && (
+                  <button
+                    type="button"
+                    onClick={onDismissResume}
+                    className="px-3 py-1.5 rounded-xl bg-white border border-emerald-200 hover:bg-emerald-100 text-emerald-900 text-xs font-bold cursor-pointer"
+                  >
+                    忽略
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="mb-6">
             <label className="block text-xs font-bold text-slate-700 mb-1.5">你的玩家昵称</label>

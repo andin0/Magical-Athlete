@@ -9,14 +9,19 @@ import {
 import { ALL_RACER_IDS } from './engine/racers';
 import type { ClientGameView, GameIntent, GameState } from './engine/types';
 import {
+  clearSavedHostState,
   GameClient,
   GameHost,
   loadSavedHostState,
 } from './network/p2p';
 import {
+  clearActiveSession,
   generateRoomCode,
   getOrCreateClientToken,
+  loadActiveSession,
+  saveActiveSession,
   type IceServerConfig,
+  type SavedSession,
 } from './network/protocol';
 import { ActionPanel } from './components/ActionPanel';
 import { BlindPickModal } from './components/BlindPickModal';
@@ -61,12 +66,15 @@ export function App() {
   const [localState, setLocalState] = useState<GameState | null>(null);
   const [localSeatId, setLocalSeatId] = useState<string>('p1');
   const [statusText, setStatusText] = useState<string>('');
+  const [connStatus, setConnStatus] = useState<'connecting' | 'ready' | 'error'>('ready');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showCodex, setShowCodex] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [resumeCandidate, setResumeCandidate] = useState<SavedSession | null>(null);
 
   const hostRef = useRef<GameHost | null>(null);
   const clientRef = useRef<GameClient | null>(null);
+  const autoResumedRef = useRef(false);
   const clientToken = useMemo(() => getOrCreateClientToken(), []);
 
   useEffect(() => {
@@ -76,6 +84,20 @@ export function App() {
     };
   }, []);
 
+  const syncRoomUrl = (roomCode: string | null) => {
+    try {
+      const url = new URL(window.location.href);
+      if (roomCode) {
+        url.searchParams.set('room', roomCode);
+      } else {
+        url.searchParams.delete('room');
+      }
+      window.history.replaceState(null, '', url.toString());
+    } catch {
+      // ignore
+    }
+  };
+
   const showError = (msg: string) => {
     setErrorMsg(msg);
     window.setTimeout(() => {
@@ -83,12 +105,20 @@ export function App() {
     }, 4500);
   };
 
-  const handleCreateHost = (name: string, turn?: IceServerConfig) => {
+  const handleCreateHost = (
+    name: string,
+    turn?: IceServerConfig,
+    resumeRoomCode?: string
+  ) => {
     hostRef.current?.destroy();
     clientRef.current?.destroy();
 
-    const roomCode = generateRoomCode();
+    const roomCode = (resumeRoomCode ?? generateRoomCode()).toUpperCase();
     const saved = loadSavedHostState(roomCode);
+
+    saveActiveSession({ mode: 'host', roomCode, playerName: name || '房主' });
+    syncRoomUrl(roomCode);
+    setResumeCandidate(null);
 
     const host = new GameHost(
       roomCode,
@@ -96,7 +126,8 @@ export function App() {
       clientToken,
       {
         onStateChange: (nextView) => setView(nextView),
-        onStatusChange: (_st, detail) => {
+        onStatusChange: (st, detail) => {
+          setConnStatus(st);
           if (detail) setStatusText(detail);
         },
         onError: showError,
@@ -113,9 +144,15 @@ export function App() {
     hostRef.current?.destroy();
     clientRef.current?.destroy();
 
+    const normalized = roomCode.trim().toUpperCase();
+    saveActiveSession({ mode: 'client', roomCode: normalized, playerName: name || '挑战者' });
+    syncRoomUrl(normalized);
+    setResumeCandidate(null);
+
     const client = new GameClient(clientToken, {
       onStateChange: (nextView) => setView(nextView),
-      onStatusChange: (_st, detail) => {
+      onStatusChange: (st, detail) => {
+        setConnStatus(st);
         if (detail) setStatusText(detail);
       },
       onError: showError,
@@ -123,8 +160,35 @@ export function App() {
 
     clientRef.current = client;
     setMode('client');
-    client.connect(roomCode, name, turn);
+    client.connect(normalized, name, turn);
   };
+
+  // Auto-reconnect on accidental page refresh!
+  useEffect(() => {
+    if (autoResumedRef.current) return;
+    autoResumedRef.current = true;
+
+    const saved = loadActiveSession();
+    if (!saved) return;
+
+    // If URL specifies a DIFFERENT room invite, show resume banner instead of overriding
+    if (initialRoomFromUrl && initialRoomFromUrl !== saved.roomCode) {
+      setResumeCandidate(saved);
+      return;
+    }
+
+    if (saved.mode === 'host') {
+      const savedHostState = loadSavedHostState(saved.roomCode);
+      if (savedHostState) {
+        handleCreateHost(saved.playerName, undefined, saved.roomCode);
+      } else {
+        clearActiveSession();
+      }
+    } else if (saved.mode === 'client') {
+      handleJoinRoom(saved.roomCode, saved.playerName);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleStartLocalSandbox = (playerCount: number) => {
     hostRef.current?.destroy();
@@ -151,14 +215,22 @@ export function App() {
   };
 
   const handleLeave = () => {
+    const activeRoom = view?.roomId;
     hostRef.current?.destroy();
     hostRef.current = null;
     clientRef.current?.destroy();
     clientRef.current = null;
+    if (mode === 'host' && activeRoom) {
+      clearSavedHostState(activeRoom);
+    }
+    clearActiveSession();
+    syncRoomUrl(null);
+    setResumeCandidate(null);
     setMode('home');
     setView(null);
     setLocalState(null);
     setStatusText('');
+    setConnStatus('ready');
   };
 
   const handleSendIntent = (intent: GameIntent) => {
@@ -210,6 +282,21 @@ export function App() {
           view={displayedView}
           statusText={statusText}
           initialRoomCode={initialRoomFromUrl}
+          resumeSession={resumeCandidate}
+          onResumeSession={(session) => {
+            if (session.mode === 'host') {
+              handleCreateHost(session.playerName, undefined, session.roomCode);
+            } else {
+              handleJoinRoom(session.roomCode, session.playerName);
+            }
+          }}
+          onDismissResume={() => {
+            if (resumeCandidate?.mode === 'host') {
+              clearSavedHostState(resumeCandidate.roomCode);
+            }
+            clearActiveSession();
+            setResumeCandidate(null);
+          }}
           onCreateHost={handleCreateHost}
           onJoinRoom={handleJoinRoom}
           onStartLocalSandbox={handleStartLocalSandbox}
@@ -256,6 +343,17 @@ export function App() {
             {mode === 'local' && (
               <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
                 当前操作视角：{displayedView.players.find((p) => p.id === activeControlPlayerId)?.name}
+              </span>
+            )}
+            {(mode === 'host' || mode === 'client') && connStatus !== 'ready' && (
+              <span
+                className={`text-xs font-bold px-2.5 py-1 rounded-lg border ${
+                  connStatus === 'connecting'
+                    ? 'bg-amber-50 text-amber-800 border-amber-300 animate-pulse'
+                    : 'bg-rose-50 text-rose-700 border-rose-300'
+                }`}
+              >
+                {statusText || (connStatus === 'connecting' ? '正在重连...' : '连接异常')}
               </span>
             )}
           </div>
