@@ -1,0 +1,632 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { RACERS, type RacerDefinition } from '../engine/racers';
+import type { ActiveRacer, ClientGameView, LogEntry, RacerId } from '../engine/types';
+
+export type OverlayStage = 'rolling' | 'landed' | 'showing' | 'exiting';
+
+export interface DiceOverlayEvent {
+  id: string;
+  kind: 'dice';
+  isReroll?: boolean;
+  actorLabel: string;
+  value: number;
+}
+
+export interface DuelOverlayEvent {
+  id: string;
+  kind: 'duel';
+  actorLabel: string;
+  value: number;
+  opponentLabel: string;
+  opponentValue: number;
+}
+
+export interface PowerOverlayEvent {
+  id: string;
+  kind: 'power';
+  racerId: RacerId;
+  category: RacerDefinition['category'];
+  actorEmoji: string;
+  actorName: string;
+  actorPlayerName: string;
+  actorColor: string;
+  isMine: boolean;
+  powerName: string;
+  description: string;
+  detailMessage: string;
+  durationMs: number;
+}
+
+export type ActiveOverlay = DiceOverlayEvent | DuelOverlayEvent | PowerOverlayEvent;
+
+export type PlaybackStep =
+  | { kind: 'dice'; event: DiceOverlayEvent }
+  | { kind: 'duel'; event: DuelOverlayEvent }
+  | { kind: 'power'; event: PowerOverlayEvent }
+  | { kind: 'move'; id: string; entryId: string; to: number; mode: 'hop' | 'warp' }
+  | { kind: 'sync'; id: string };
+
+/** Build lookup map from Chinese power name (inside 【...】) -> RacerDefinition */
+const POWER_BY_ZH_NAME: Record<string, RacerDefinition> = {};
+for (const def of Object.values(RACERS)) {
+  POWER_BY_ZH_NAME[def.zhPowerName] = def;
+}
+
+/**
+ * Powers that shouldn't display a popup card (pure movement modifiers / passive setup).
+ * User specifically requested Leaptoad skip popup and just hop directly.
+ */
+const SILENT_POWER_IDS = new Set<RacerId>(['leaptoad']);
+
+function isSkippedPowerLog(message: string): boolean {
+  if (message.includes('赛前先拿 4 枚 1 分筹码')) return true;
+  if (message.includes('孵化为西西弗斯，先拿')) return true;
+  if (message.includes('暂无前场冠军可复制')) return true;
+  if (message.includes('本场保住了') && message.includes('西西弗斯筹码')) return true;
+  if (message.includes('已暗中写下本场冠军预测')) return true;
+  if (message.includes('预测骰子点数为')) return true;
+  return false;
+}
+
+function makeEntryLabel(r: ActiveRacer, view: ClientGameView): string {
+  const player = view.players.find((p) => p.id === r.playerId);
+  const def = RACERS[r.baseRacerId];
+  return `${def.emoji} ${def.zhName}(${player?.name ?? '未知'})`;
+}
+
+function findRacerByLabel(
+  text: string,
+  labelMap: { label: string; racer: ActiveRacer }[],
+  preferLast = false
+): ActiveRacer | null {
+  let best: ActiveRacer | null = null;
+  let bestIdx = preferLast ? -1 : Number.POSITIVE_INFINITY;
+
+  for (const item of labelMap) {
+    const idx = preferLast ? text.lastIndexOf(item.label) : text.indexOf(item.label);
+    if (idx === -1) continue;
+    if (preferLast ? idx > bestIdx : idx < bestIdx) {
+      bestIdx = idx;
+      best = item.racer;
+    }
+  }
+  return best;
+}
+
+function parseLogEntryToSteps(
+  entry: LogEntry,
+  view: ClientGameView,
+  labelMap: { label: string; racer: ActiveRacer }[]
+): PlaybackStep[] {
+  const steps: PlaybackStep[] = [];
+
+  // 1. Dice Roll
+  if (entry.kind === 'roll') {
+    const match = entry.message.match(/🎲\s*(.+?)\s*(重掷出了|掷出了)\s*(\d+)/);
+    if (match) {
+      const value = Number(match[3]);
+      if (value >= 1 && value <= 6) {
+        steps.push({
+          kind: 'dice',
+          event: {
+            id: entry.id,
+            kind: 'dice',
+            isReroll: match[2] === '重掷出了',
+            actorLabel: match[1].trim(),
+            value,
+          },
+        });
+      }
+    }
+    return steps;
+  }
+
+  // 2. Normal Movement Logs (step-by-step hop)
+  if (entry.kind === 'info') {
+    const fwd = entry.message.match(/前进到第\s*(\d+)\s*格/);
+    if (fwd) {
+      const racer = findRacerByLabel(entry.message, labelMap, false);
+      if (racer) {
+        steps.push({
+          kind: 'move',
+          id: `${entry.id}-mv`,
+          entryId: racer.entryId,
+          to: Number(fwd[1]),
+          mode: 'hop',
+        });
+      }
+      return steps;
+    }
+    const back = entry.message.match(/后退了\s*\d+\s*格（当前第\s*(\d+)\s*格）/);
+    if (back) {
+      const racer = findRacerByLabel(entry.message, labelMap, false);
+      if (racer) {
+        steps.push({
+          kind: 'move',
+          id: `${entry.id}-mv`,
+          entryId: racer.entryId,
+          to: Number(back[1]),
+          mode: 'hop',
+        });
+      }
+      return steps;
+    }
+    return steps;
+  }
+
+  // 3. Power Logs (duel / skill popups / warp follow-ups)
+  if (entry.kind === 'power') {
+    // 3a. Duelist clash -> animated dual dice
+    if (entry.message.includes('发起决斗')) {
+      const match = entry.message.match(
+        /发起决斗！\s*(.+?)\s*掷出\s*(\d+)\s*vs\s*(.+?)\s*掷出\s*(\d+)/
+      );
+      if (match) {
+        const v1 = Number(match[2]);
+        const v2 = Number(match[4]);
+        if (v1 >= 1 && v1 <= 6 && v2 >= 1 && v2 <= 6) {
+          steps.push({
+            kind: 'duel',
+            event: {
+              id: entry.id,
+              kind: 'duel',
+              actorLabel: match[1].trim(),
+              value: v1,
+              opponentLabel: match[3].trim(),
+              opponentValue: v2,
+            },
+          });
+          return steps;
+        }
+      }
+    }
+
+    if (isSkippedPowerLog(entry.message)) {
+      return steps;
+    }
+
+    // Identify power definition from 【zhPowerName】 or special wording
+    const powerNameMatch = entry.message.match(/【([^】]+)】/);
+    let matchedDef: RacerDefinition | null = powerNameMatch
+      ? POWER_BY_ZH_NAME[powerNameMatch[1]] ?? null
+      : null;
+
+    if (!matchedDef) {
+      if (entry.message.includes('破壳孵化成了')) matchedDef = RACERS.egg;
+      else if (entry.message.includes('选择复刻前冠军')) matchedDef = RACERS.twin;
+      else if (entry.message.includes('猜中了点数') || entry.message.includes('获得额外回合')) {
+        matchedDef = RACERS.genius;
+      } else if (entry.message.includes('借机前进 1 格')) {
+        matchedDef = RACERS.inchworm;
+      }
+    }
+
+    // Identify the racer who owns/triggered this power
+    let actor: ActiveRacer | null = null;
+    if (powerNameMatch) {
+      const idx = entry.message.indexOf(`【${powerNameMatch[1]}】`);
+      const before = entry.message.slice(0, idx);
+      // Prefer the racer label immediately preceding "发动【" / "触发【" / "的【"
+      actor = findRacerByLabel(before, labelMap, true);
+    }
+    if (!actor) {
+      actor = findRacerByLabel(entry.message, labelMap, false);
+    }
+    if (!actor && matchedDef) {
+      actor =
+        view.activeRacers.find(
+          (r) => r.effectiveRacerId === matchedDef!.id || r.copiedRacerId === matchedDef!.id
+        ) ?? null;
+    }
+
+    // Push power popup if not filtered out (e.g. skip Leaptoad!)
+    if (matchedDef && !SILENT_POWER_IDS.has(matchedDef.id)) {
+      const player = actor ? view.players.find((p) => p.id === actor!.playerId) : null;
+      const baseDef = actor ? RACERS[actor.baseRacerId] : matchedDef;
+      steps.push({
+        kind: 'power',
+        event: {
+          id: entry.id,
+          kind: 'power',
+          racerId: matchedDef.id,
+          category: matchedDef.category,
+          actorEmoji: baseDef.emoji,
+          actorName: baseDef.zhName,
+          actorPlayerName: player?.name ?? '赛场',
+          actorColor: player?.color ?? '#475569',
+          isMine: Boolean(player && player.id === view.myPlayerId),
+          powerName: matchedDef.zhPowerName,
+          description: matchedDef.description,
+          detailMessage: entry.message,
+          durationMs: 2100,
+        },
+      });
+    }
+
+    // Append visual warp / push / swap movements for power logs that don't emit separate info logs
+    if (entry.message.includes('滚回起点') && actor) {
+      steps.push({
+        kind: 'move',
+        id: `${entry.id}-warp`,
+        entryId: actor.entryId,
+        to: 0,
+        mode: 'warp',
+      });
+    } else if (entry.message.includes('挤回第')) {
+      const pushMatch = entry.message.match(/将\s*(.+?)\s*挤回第\s*(\d+)\s*格/);
+      if (pushMatch) {
+        const victim = findRacerByLabel(pushMatch[1], labelMap, false);
+        if (victim) {
+          steps.push({
+            kind: 'move',
+            id: `${entry.id}-push`,
+            entryId: victim.entryId,
+            to: Number(pushMatch[2]),
+            mode: 'hop',
+          });
+        }
+      }
+    } else if (entry.message.includes('传送到第')) {
+      const warpMatch = entry.message.match(/将\s*(.+?)\s*传送到第\s*(\d+)\s*格/);
+      if (warpMatch) {
+        const target = findRacerByLabel(warpMatch[1], labelMap, false);
+        if (target) {
+          steps.push({
+            kind: 'move',
+            id: `${entry.id}-warp`,
+            entryId: target.entryId,
+            to: Number(warpMatch[2]),
+            mode: 'warp',
+          });
+        }
+      } else if (actor) {
+        const selfWarp = entry.message.match(/传送到第\s*(\d+)\s*格/);
+        if (selfWarp) {
+          steps.push({
+            kind: 'move',
+            id: `${entry.id}-warp`,
+            entryId: actor.entryId,
+            to: Number(selfWarp[1]),
+            mode: 'warp',
+          });
+        }
+      }
+    } else if (entry.message.includes('紧跟着') && actor) {
+      const sfMatch = entry.message.match(/移动到第\s*(\d+)\s*格/);
+      if (sfMatch) {
+        steps.push({
+          kind: 'move',
+          id: `${entry.id}-warp`,
+          entryId: actor.entryId,
+          to: Number(sfMatch[1]),
+          mode: 'warp',
+        });
+      }
+    } else if (entry.message.includes('互换位置') && actor) {
+      const swapMatch = entry.message.match(/与\s*(.+?)\s*互换位置（(\d+)\s*⇄\s*(\d+)）/);
+      if (swapMatch) {
+        const other = findRacerByLabel(swapMatch[1], labelMap, false);
+        const posA = Number(swapMatch[2]);
+        const posB = Number(swapMatch[3]);
+        steps.push({
+          kind: 'move',
+          id: `${entry.id}-swapA`,
+          entryId: actor.entryId,
+          to: posB,
+          mode: 'warp',
+        });
+        if (other) {
+          steps.push({
+            kind: 'move',
+            id: `${entry.id}-swapB`,
+            entryId: other.entryId,
+            to: posA,
+            mode: 'warp',
+          });
+        }
+      }
+    }
+  }
+
+  return steps;
+}
+
+export function parsePlaybackBatch(
+  entries: LogEntry[],
+  view: ClientGameView
+): PlaybackStep[] {
+  const labelMap = view.activeRacers.map((r) => ({
+    label: makeEntryLabel(r, view),
+    racer: r,
+  }));
+  const steps: PlaybackStep[] = [];
+  for (const entry of entries) {
+    steps.push(...parseLogEntryToSteps(entry, view, labelMap));
+  }
+  return steps;
+}
+
+function buildAuthoritativePositions(view: ClientGameView): Record<string, number> {
+  const map: Record<string, number> = {};
+  for (const r of view.activeRacers) {
+    map[r.entryId] = r.position;
+  }
+  return map;
+}
+
+export interface RacePlaybackState {
+  activeOverlay: ActiveOverlay | null;
+  overlayStage: OverlayStage;
+  diceDisplayValue: number;
+  diceOpponentValue: number;
+  displayPositions: Record<string, number>;
+  hoppingEntryId: string | null;
+  hopTick: number;
+  dismissCurrentOverlay: () => void;
+}
+
+export function useRacePlayback(view: ClientGameView | null): RacePlaybackState {
+  const seenLogIdsRef = useRef<Set<string> | null>(null);
+  const queueRef = useRef<PlaybackStep[]>([]);
+  const runningRef = useRef<boolean>(false);
+  const timersRef = useRef<number[]>([]);
+  const latestViewRef = useRef<ClientGameView | null>(view);
+  const displayPositionsRef = useRef<Record<string, number>>({});
+  const lastRaceKeyRef = useRef<string>('');
+
+  const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay | null>(null);
+  const [overlayStage, setOverlayStage] = useState<OverlayStage>('showing');
+  const [diceDisplayValue, setDiceDisplayValue] = useState<number>(1);
+  const [diceOpponentValue, setDiceOpponentValue] = useState<number>(1);
+  const [displayPositions, setDisplayPositions] = useState<Record<string, number>>({});
+  const [hoppingEntryId, setHoppingEntryId] = useState<string | null>(null);
+  const [hopTick, setHopTick] = useState<number>(0);
+
+  latestViewRef.current = view;
+
+  const clearTimers = useCallback(() => {
+    timersRef.current.forEach((t) => window.clearTimeout(t));
+    timersRef.current = [];
+  }, []);
+
+  const setPositionsSync = useCallback((next: Record<string, number>) => {
+    displayPositionsRef.current = next;
+    setDisplayPositions(next);
+  }, []);
+
+  const schedule = useCallback((fn: () => void, ms: number) => {
+    const t = window.setTimeout(fn, ms);
+    timersRef.current.push(t);
+  }, []);
+
+  const runNextStep = useCallback(() => {
+    const step = queueRef.current.shift();
+    if (!step) {
+      runningRef.current = false;
+      setActiveOverlay(null);
+      setHoppingEntryId(null);
+      if (latestViewRef.current) {
+        setPositionsSync(buildAuthoritativePositions(latestViewRef.current));
+      }
+      return;
+    }
+
+    runningRef.current = true;
+    clearTimers();
+
+    if (step.kind === 'sync') {
+      if (latestViewRef.current) {
+        setPositionsSync(buildAuthoritativePositions(latestViewRef.current));
+      }
+      setHoppingEntryId(null);
+      schedule(runNextStep, 40);
+      return;
+    }
+
+    if (step.kind === 'dice' || step.kind === 'duel') {
+      const ev = step.event;
+      setHoppingEntryId(null);
+      setActiveOverlay(ev);
+      setOverlayStage('rolling');
+      setDiceDisplayValue(((ev.value + 2) % 6) + 1);
+      if (ev.kind === 'duel') {
+        setDiceOpponentValue(((ev.opponentValue + 3) % 6) + 1);
+      }
+
+      const cycleSteps = [0, 80, 160, 240, 325, 415, 515, 620];
+      cycleSteps.forEach((delay, idx) => {
+        schedule(() => {
+          setDiceDisplayValue((prev) => 1 + ((Math.floor(Math.random() * 5) + prev) % 6));
+          if (ev.kind === 'duel') {
+            setDiceOpponentValue(
+              (prev) => 1 + ((Math.floor(Math.random() * 5) + prev + idx) % 6)
+            );
+          }
+        }, delay);
+      });
+
+      const hasMore = queueRef.current.some((s) => s.kind !== 'sync');
+      const holdUntil = hasMore ? 1420 : 1680;
+
+      schedule(() => {
+        setDiceDisplayValue(ev.value);
+        if (ev.kind === 'duel') setDiceOpponentValue(ev.opponentValue);
+        setOverlayStage('landed');
+      }, 730);
+
+      schedule(() => {
+        setOverlayStage('exiting');
+      }, holdUntil);
+
+      schedule(() => {
+        setActiveOverlay(null);
+        runNextStep();
+      }, holdUntil + 220);
+      return;
+    }
+
+    if (step.kind === 'power') {
+      setHoppingEntryId(null);
+      setActiveOverlay(step.event);
+      setOverlayStage('showing');
+      const hasMore = queueRef.current.some((s) => s.kind === 'power' || s.kind === 'dice' || s.kind === 'duel');
+      const showMs = hasMore ? 1850 : step.event.durationMs;
+
+      schedule(() => {
+        setOverlayStage('exiting');
+      }, showMs);
+
+      schedule(() => {
+        setActiveOverlay(null);
+        runNextStep();
+      }, showMs + 220);
+      return;
+    }
+
+    if (step.kind === 'move') {
+      setActiveOverlay(null);
+      const startPos =
+        displayPositionsRef.current[step.entryId] ??
+        latestViewRef.current?.activeRacers.find((r) => r.entryId === step.entryId)?.position ??
+        step.to;
+      const targetPos = step.to;
+      const distance = Math.abs(targetPos - startPos);
+
+      if (distance === 0) {
+        runNextStep();
+        return;
+      }
+
+      const direction = targetPos > startPos ? 1 : -1;
+      // Fast zip for long warps (e.g. Sisyphus rolling back from #24 -> #0), bouncy hop for normal steps
+      const stepMs =
+        step.mode === 'warp'
+          ? Math.max(45, Math.min(95, Math.round(620 / Math.max(1, distance))))
+          : distance > 8
+          ? 140
+          : 215;
+
+      const hopOne = (current: number) => {
+        const nextPos = current + direction;
+        const updated = { ...displayPositionsRef.current, [step.entryId]: nextPos };
+        setPositionsSync(updated);
+        setHoppingEntryId(step.entryId);
+        setHopTick((t) => t + 1);
+
+        if (nextPos === targetPos) {
+          schedule(() => {
+            setHoppingEntryId(null);
+            runNextStep();
+          }, stepMs + 90);
+        } else {
+          schedule(() => hopOne(nextPos), stepMs);
+        }
+      };
+
+      hopOne(startPos);
+    }
+  }, [clearTimers, schedule, setPositionsSync]);
+
+  const dismissCurrentOverlay = useCallback(() => {
+    if (!activeOverlay) return;
+    clearTimers();
+    setActiveOverlay(null);
+    runNextStep();
+  }, [activeOverlay, clearTimers, runNextStep]);
+
+  // Reset cleanly on room/race change or leaving racing phases
+  useEffect(() => {
+    if (!view) {
+      clearTimers();
+      queueRef.current = [];
+      runningRef.current = false;
+      seenLogIdsRef.current = null;
+      lastRaceKeyRef.current = '';
+      setActiveOverlay(null);
+      setHoppingEntryId(null);
+      setPositionsSync({});
+      return;
+    }
+
+    const raceKey = `${view.roomId}-${view.raceNumber}-${
+      view.phase === 'DRAFT' || view.phase === 'BLIND_PICK' || view.phase === 'LOBBY'
+        ? view.phase
+        : 'BOARD'
+    }`;
+
+    if (lastRaceKeyRef.current !== raceKey) {
+      lastRaceKeyRef.current = raceKey;
+      clearTimers();
+      queueRef.current = [];
+      runningRef.current = false;
+      seenLogIdsRef.current = new Set(view.logs.map((l) => l.id));
+      setActiveOverlay(null);
+      setHoppingEntryId(null);
+      setPositionsSync(buildAuthoritativePositions(view));
+      return;
+    }
+
+    // First mount safeguard
+    if (seenLogIdsRef.current === null) {
+      seenLogIdsRef.current = new Set(view.logs.map((l) => l.id));
+      setPositionsSync(buildAuthoritativePositions(view));
+      return;
+    }
+
+    const newEntries: LogEntry[] = [];
+    for (const entry of view.logs) {
+      if (seenLogIdsRef.current.has(entry.id)) continue;
+      seenLogIdsRef.current.add(entry.id);
+      newEntries.push(entry);
+    }
+
+    if (newEntries.length === 0) {
+      // No new logs — keep positions synced if idle
+      if (!runningRef.current) {
+        setPositionsSync(buildAuthoritativePositions(view));
+      }
+      return;
+    }
+
+    const incomingSteps = parsePlaybackBatch(newEntries, view);
+
+    if (incomingSteps.length === 0) {
+      if (!runningRef.current) {
+        setPositionsSync(buildAuthoritativePositions(view));
+      }
+      return;
+    }
+
+    // Ensure final positions always converge cleanly with server state
+    incomingSteps.push({ kind: 'sync', id: `sync-${Date.now()}` });
+
+    // Prevent runaway backlog on reconnect bursts
+    if (queueRef.current.length + incomingSteps.length > 24) {
+      queueRef.current = incomingSteps.slice(-12);
+    } else {
+      queueRef.current.push(...incomingSteps);
+    }
+
+    if (!runningRef.current) {
+      runNextStep();
+    }
+  }, [view, clearTimers, runNextStep, setPositionsSync]);
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      clearTimers();
+    };
+  }, [clearTimers]);
+
+  return {
+    activeOverlay,
+    overlayStage,
+    diceDisplayValue,
+    diceOpponentValue,
+    displayPositions,
+    hoppingEntryId,
+    hopTick,
+    dismissCurrentOverlay,
+  };
+}

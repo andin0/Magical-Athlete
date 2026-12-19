@@ -24,9 +24,11 @@ import { DiceRollOverlay } from './components/DiceRollOverlay';
 import { DraftBoard } from './components/DraftBoard';
 import { Lobby } from './components/Lobby';
 import { PlayerHud } from './components/PlayerHud';
+import { PowerPopupOverlay } from './components/PowerPopupOverlay';
 import { RaceLog } from './components/RaceLog';
 import { RaceTrack } from './components/RaceTrack';
 import { RacerCard } from './components/RacerCard';
+import { useRacePlayback } from './hooks/useRacePlayback';
 
 type AppMode = 'home' | 'host' | 'client' | 'local';
 
@@ -198,6 +200,8 @@ export function App() {
       ? sanitizeStateForClient(localState, activeControlPlayerId)
       : view;
 
+  const playback = useRacePlayback(displayedView);
+
   if (mode === 'home' || !displayedView || displayedView.phase === 'LOBBY') {
     return (
       <>
@@ -297,7 +301,12 @@ export function App() {
         displayedView.phase === 'RACE_END' ||
         displayedView.phase === 'GAME_OVER') && (
         <div className="max-w-[1440px] mx-auto px-3 sm:px-5 pt-4 space-y-4">
-          <RaceTrack view={displayedView} />
+          <RaceTrack
+            view={displayedView}
+            displayPositions={playback.displayPositions}
+            hoppingEntryId={playback.hoppingEntryId}
+            hopTick={playback.hopTick}
+          />
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             <div className="lg:col-span-5">
               <ActionPanel
@@ -314,7 +323,22 @@ export function App() {
               <RaceLog logs={displayedView.logs} />
             </div>
           </div>
-          <DiceRollOverlay logs={displayedView.logs} raceNumber={displayedView.raceNumber} />
+          {playback.activeOverlay &&
+            (playback.activeOverlay.kind === 'power' ? (
+              <PowerPopupOverlay
+                event={playback.activeOverlay}
+                stage={playback.overlayStage}
+                onDismiss={playback.dismissCurrentOverlay}
+              />
+            ) : (
+              <DiceRollOverlay
+                event={playback.activeOverlay}
+                stage={playback.overlayStage}
+                displayValue={playback.diceDisplayValue}
+                displayOpponentValue={playback.diceOpponentValue}
+                onDismiss={playback.dismissCurrentOverlay}
+              />
+            ))}
         </div>
       )}
 

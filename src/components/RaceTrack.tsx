@@ -5,6 +5,9 @@ import type { ActiveRacer, ClientGameView, TrackSpace } from '../engine/types';
 
 interface RaceTrackProps {
   view: ClientGameView;
+  displayPositions?: Record<string, number>;
+  hoppingEntryId?: string | null;
+  hopTick?: number;
 }
 
 interface GridPlacement {
@@ -219,7 +222,12 @@ const TrackCornerDecor: React.FC<{ isWild: boolean }> = ({ isWild }) => {
   );
 };
 
-export const RaceTrack: React.FC<RaceTrackProps> = ({ view }) => {
+export const RaceTrack: React.FC<RaceTrackProps> = ({
+  view,
+  displayPositions,
+  hoppingEntryId,
+  hopTick = 0,
+}) => {
   const track = TRACKS[view.trackSide];
   const isWild = view.trackSide === 'wild';
   const palette = isWild ? WILD_PALETTE : MILD_PALETTE;
@@ -231,16 +239,20 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({ view }) => {
     [view.activeRacers, selectedEntryId]
   );
 
+  const getShownPos = (r: ActiveRacer): number =>
+    displayPositions?.[r.entryId] ?? r.position;
+
   const eliminatedRacers = view.activeRacers.filter((r) => r.eliminated);
   const racersBySpace = useMemo(() => {
     const map: Record<number, ActiveRacer[]> = {};
     for (const r of view.activeRacers) {
       if (r.eliminated) continue;
-      if (!map[r.position]) map[r.position] = [];
-      map[r.position].push(r);
+      const shown = displayPositions?.[r.entryId] ?? r.position;
+      if (!map[shown]) map[shown] = [];
+      map[shown].push(r);
     }
     return map;
-  }, [view.activeRacers]);
+  }, [view.activeRacers, displayPositions]);
 
   // Dynamic tile background color
   const getTileBg = (space: TrackSpace): string => {
@@ -350,11 +362,12 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({ view }) => {
                         <div className="flex flex-wrap justify-center gap-0.5 mt-1">
                           {firstPlace.map((r) => (
                             <TrackToken
-                              key={`${r.entryId}-${r.position}`}
+                              key={`${r.entryId}-${getShownPos(r)}-${hoppingEntryId === r.entryId ? hopTick : 0}`}
                               racer={r}
                               view={view}
                               isTurn={false}
                               isSelected={r.entryId === selectedEntryId}
+                              isHopping={hoppingEntryId === r.entryId}
                               onClick={() => handleToggleInspect(r.entryId)}
                             />
                           ))}
@@ -369,11 +382,12 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({ view }) => {
                         <div className="flex flex-wrap justify-center gap-0.5 mt-1">
                           {[...secondPlace, ...otherFinishers].map((r) => (
                             <TrackToken
-                              key={`${r.entryId}-${r.position}`}
+                              key={`${r.entryId}-${getShownPos(r)}-${hoppingEntryId === r.entryId ? hopTick : 0}`}
                               racer={r}
                               view={view}
                               isTurn={false}
                               isSelected={r.entryId === selectedEntryId}
+                              isHopping={hoppingEntryId === r.entryId}
                               onClick={() => handleToggleInspect(r.entryId)}
                             />
                           ))}
@@ -449,12 +463,13 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({ view }) => {
                     >
                       {occupants.map((r) => (
                         <TrackToken
-                          key={`${r.entryId}-${r.position}`}
+                          key={`${r.entryId}-${getShownPos(r)}-${hoppingEntryId === r.entryId ? hopTick : 0}`}
                           racer={r}
                           view={view}
                           compact={occupants.length >= 3}
                           isTurn={r.entryId === activeEntryId && view.phase === 'RACING'}
                           isSelected={r.entryId === selectedEntryId}
+                          isHopping={hoppingEntryId === r.entryId}
                           onClick={() => handleToggleInspect(r.entryId)}
                         />
                       ))}
@@ -571,7 +586,7 @@ export const RaceTrack: React.FC<RaceTrackProps> = ({ view }) => {
                                   : 'bg-slate-100 text-slate-800'
                               }`}
                             >
-                              {r.eliminated ? 'OUT' : `#${r.position}`}
+                              {r.eliminated ? 'OUT' : `#${getShownPos(r)}`}
                             </span>
                           </div>
 
@@ -708,6 +723,7 @@ interface TrackTokenProps {
   view: ClientGameView;
   isTurn: boolean;
   isSelected: boolean;
+  isHopping?: boolean;
   compact?: boolean;
   onClick: () => void;
 }
@@ -717,6 +733,7 @@ const TrackToken: React.FC<TrackTokenProps> = ({
   view,
   isTurn,
   isSelected,
+  isHopping = false,
   compact,
   onClick,
 }) => {
@@ -728,10 +745,14 @@ const TrackToken: React.FC<TrackTokenProps> = ({
       type="button"
       onClick={onClick}
       title={`${def.zhName} (${player?.name})`}
-      className={`animate-token-land relative flex items-center justify-center rounded-full bg-white shadow-[0_2px_0_rgba(15,23,42,0.7)] border-2 transition cursor-pointer ${
+      className={`${
+        isHopping ? 'animate-token-hop z-40' : 'animate-token-land'
+      } relative flex items-center justify-center rounded-full bg-white shadow-[0_2px_0_rgba(15,23,42,0.7)] border-2 transition cursor-pointer ${
         compact ? 'w-[22px] h-[22px] text-[11px]' : 'w-7 h-7 text-sm'
       } ${
-        isTurn
+        isHopping
+          ? 'ring-2 ring-white scale-115'
+          : isTurn
           ? 'ring-2 ring-yellow-300 scale-115 z-30 animate-bounce-subtle'
           : isSelected
           ? 'ring-2 ring-sky-300 scale-115 z-30'
