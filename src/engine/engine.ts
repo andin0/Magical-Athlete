@@ -246,18 +246,19 @@ function getLastPlaceRacers(state: GameState): ActiveRacer[] {
   return candidates.filter((r) => r.position === minPos);
 }
 
+/**
+ * Official CMYK rulebook resolution order for simultaneous effects:
+ * Current active player first, then remaining racers strictly in clockwise turn order.
+ */
 function sortByPriority(state: GameState, racers: ActiveRacer[]): ActiveRacer[] {
   const order = state.turn?.turnOrder ?? state.activeRacers.map((r) => r.entryId);
   const activeIdx = state.turn ? state.turn.turnIndex : 0;
 
   return [...racers].sort((a, b) => {
-    if (b.position !== a.position) {
-      return b.position - a.position;
-    }
     const idxA = order.indexOf(a.entryId);
     const idxB = order.indexOf(b.entryId);
-    const relA = (idxA - activeIdx + order.length) % order.length;
-    const relB = (idxB - activeIdx + order.length) % order.length;
+    const relA = idxA === -1 ? order.length : (idxA - activeIdx + order.length) % order.length;
+    const relB = idxB === -1 ? order.length : (idxB - activeIdx + order.length) % order.length;
     return relA - relB;
   });
 }

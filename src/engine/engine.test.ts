@@ -533,6 +533,47 @@ describe('Magical Athlete Core Engine', () => {
     expect(afterFollow.activeRacers[2].position).toBe(22); // scoocher moved 20 -> 21 -> 22
   });
 
+  it('resolves simultaneous effects (e.g. Party Animal pull) strictly in clockwise turn order', () => {
+    const state = setupRacingWithRacers(
+      [
+        { playerId: 'p1', racerId: 'coach' }, // rolls to trigger p2:party_animal's turn start
+        { playerId: 'p2', racerId: 'party_animal' },
+        { playerId: 'p3', racerId: 'banana' },
+        { playerId: 'p4', racerId: 'skipper' },
+        { playerId: 'p5', racerId: 'leaptoad' },
+      ],
+      'wild'
+    );
+    state.activeRacers[0].position = 3;  // coach at #3
+    state.activeRacers[1].position = 3;  // party_animal at #3 (turnIndex 1)
+    state.activeRacers[2].position = 12; // banana (next clockwise after party_animal)
+    state.activeRacers[3].position = 13; // skipper
+    state.activeRacers[4].position = 14; // leaptoad (furthest ahead, after skipper clockwise)
+
+    // p1 rolls 1 (wait: coach moves 3 -> 4, then p2:party_animal's turn begins!)
+    const after = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, seqRng([d(2)])).state;
+    const pullOrder = after.logs
+      .filter((l) => l.kind === 'info' && l.message.includes('后退了'))
+      .map((l) =>
+        l.message.includes('香蕉皮')
+          ? 'banana'
+          : l.message.includes('老船长')
+          ? 'skipper'
+          : l.message.includes('跳跳蛙')
+          ? 'leaptoad'
+          : l.message.includes('教练')
+          ? 'coach'
+          : l.message
+      );
+
+    // Clockwise from p2 (party_animal): banana -> skipper -> leaptoad -> coach (coach is ahead at #6 after +1)
+    expect(pullOrder).toEqual(['banana', 'skipper', 'leaptoad', 'coach']);
+    // banana 12 -> 11 (+1 arrow -> 12), skipper 13 -> 12, leaptoad 14 -> 13 (#13 is now empty!), coach 6 -> 5 (trip)
+    expect(after.activeRacers[2].position).toBe(12);
+    expect(after.activeRacers[3].position).toBe(12);
+    expect(after.activeRacers[4].position).toBe(13);
+  });
+
   it('covers Egg, Twin, Genius, Rocket Scientist, Flip Flop, Blimp, Hare, Gunk, Lackey, Inchworm, Skipper, Heckler, Romantic, Suckerfish, Cheerleader, Hypnotist, Party Animal, Third Wheel, Lovable Loser', () => {
     // 1. Blimp before/after 2nd corner (space 20) & Hare +2 / Hubris skip
     let s1 = setupRacingWithRacers([
