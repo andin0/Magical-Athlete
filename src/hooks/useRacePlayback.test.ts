@@ -110,4 +110,48 @@ describe('useRacePlayback sequence parser', () => {
     expect(steps[0].kind).toBe('dice');
     expect(steps[1]).toMatchObject({ kind: 'move', entryId: 'p1:leaptoad', to: 3, mode: 'hop' });
   });
+
+  it('attaches actual modified movement steps onto dice overlay (e.g. Blimp +3 / -1)', () => {
+    // First half (pos 5 < 20): roll 1 -> actual move 4
+    let firstHalf = setupTwoRacerRace('sisyphus', 'lackey');
+    firstHalf.activeRacers[0].baseRacerId = 'blimp';
+    firstHalf.activeRacers[0].effectiveRacerId = 'blimp';
+    firstHalf.activeRacers[0].entryId = 'p1:blimp';
+    firstHalf.activeRacers[0].position = 5;
+    firstHalf.turn!.activeEntryId = 'p1:blimp';
+    firstHalf.turn!.turnOrder = ['p1:blimp', 'p2:lackey', 'p3:hare'];
+
+    const prev1 = firstHalf.logs.length;
+    const res1 = applyIntent(firstHalf, 'p1', { type: 'ROLL_DICE' }, () => 0.01); // rolls 1
+    expect(res1.error).toBeUndefined();
+    const steps1 = parsePlaybackBatch(
+      res1.state.logs.slice(prev1),
+      sanitizeStateForClient(res1.state, 'p1')
+    );
+    expect(steps1[0]).toMatchObject({
+      kind: 'dice',
+      event: { value: 1, actualSteps: 4, modifierFormula: '1 + 3 = 4' },
+    });
+
+    // Second half (pos 22 >= 20): roll 2 -> actual move 1
+    let secondHalf = setupTwoRacerRace('sisyphus', 'lackey');
+    secondHalf.activeRacers[0].baseRacerId = 'blimp';
+    secondHalf.activeRacers[0].effectiveRacerId = 'blimp';
+    secondHalf.activeRacers[0].entryId = 'p1:blimp';
+    secondHalf.activeRacers[0].position = 22;
+    secondHalf.turn!.activeEntryId = 'p1:blimp';
+    secondHalf.turn!.turnOrder = ['p1:blimp', 'p2:lackey', 'p3:hare'];
+
+    const prev2 = secondHalf.logs.length;
+    const res2 = applyIntent(secondHalf, 'p1', { type: 'ROLL_DICE' }, () => 0.25); // rolls 2
+    expect(res2.error).toBeUndefined();
+    const steps2 = parsePlaybackBatch(
+      res2.state.logs.slice(prev2),
+      sanitizeStateForClient(res2.state, 'p1')
+    );
+    expect(steps2[0]).toMatchObject({
+      kind: 'dice',
+      event: { value: 2, actualSteps: 1, modifierFormula: '2 - 1 = 1' },
+    });
+  });
 });

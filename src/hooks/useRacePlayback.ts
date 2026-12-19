@@ -10,6 +10,10 @@ export interface DiceOverlayEvent {
   isReroll?: boolean;
   actorLabel: string;
   value: number;
+  /** Actual spaces moved after modifiers (e.g. Blimp +3 / -1, Hare +2, Gunk -1, Coach +1) */
+  actualSteps?: number;
+  /** Modifier formula label (e.g. "1 + 3 = 4") */
+  modifierFormula?: string;
 }
 
 export interface DuelOverlayEvent {
@@ -238,7 +242,7 @@ function parseLogEntryToSteps(
           powerName: matchedDef.zhPowerName,
           description: matchedDef.description,
           detailMessage: entry.message,
-          durationMs: 2100,
+          durationMs: 1050,
         },
       });
     }
@@ -340,8 +344,33 @@ export function parsePlaybackBatch(
     racer: r,
   }));
   const steps: PlaybackStep[] = [];
+  let lastDiceStep: { kind: 'dice'; event: DiceOverlayEvent } | null = null;
+
   for (const entry of entries) {
-    steps.push(...parseLogEntryToSteps(entry, view, labelMap));
+    // Attach actual movement modifier (e.g. Blimp +3/-1, Hare +2, Gunk -1, Coach +1) to preceding dice roll
+    if (entry.kind === 'info' && entry.message.includes('主移动修正') && lastDiceStep) {
+      const modMatch = entry.message.match(
+        /基础\s*(\d+)\s*([+-]\s*\d+)\s*=\s*实际移动\s*(\d+)\s*格/
+      );
+      if (modMatch) {
+        const base = Number(modMatch[1]);
+        const deltaText = modMatch[2].replace(/\s+/g, ' ');
+        const actual = Number(modMatch[3]);
+        lastDiceStep.event.actualSteps = actual;
+        lastDiceStep.event.modifierFormula = `${base} ${deltaText} = ${actual}`;
+      }
+      continue;
+    }
+
+    const parsed = parseLogEntryToSteps(entry, view, labelMap);
+    for (const s of parsed) {
+      if (s.kind === 'dice') {
+        lastDiceStep = s;
+      } else if (s.kind === 'duel') {
+        lastDiceStep = null;
+      }
+      steps.push(s);
+    }
   }
   return steps;
 }
@@ -433,7 +462,7 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
         setDiceOpponentValue(((ev.opponentValue + 3) % 6) + 1);
       }
 
-      const cycleSteps = [0, 80, 160, 240, 325, 415, 515, 620];
+      const cycleSteps = [0, 55, 110, 165, 225, 290, 355];
       cycleSteps.forEach((delay, idx) => {
         schedule(() => {
           setDiceDisplayValue((prev) => 1 + ((Math.floor(Math.random() * 5) + prev) % 6));
@@ -446,13 +475,13 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
       });
 
       const hasMore = queueRef.current.some((s) => s.kind !== 'sync');
-      const holdUntil = hasMore ? 1420 : 1680;
+      const holdUntil = hasMore ? 760 : 880;
 
       schedule(() => {
         setDiceDisplayValue(ev.value);
         if (ev.kind === 'duel') setDiceOpponentValue(ev.opponentValue);
         setOverlayStage('landed');
-      }, 730);
+      }, 420);
 
       schedule(() => {
         setOverlayStage('exiting');
@@ -461,16 +490,18 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
       schedule(() => {
         setActiveOverlay(null);
         runNextStep();
-      }, holdUntil + 220);
+      }, holdUntil + 140);
       return;
     }
 
     if (step.kind === 'power') {
+      const hasMore = queueRef.current.some(
+        (s) => s.kind === 'power' || s.kind === 'dice' || s.kind === 'duel'
+      );
+      const showMs = hasMore ? 920 : step.event.durationMs;
       setHoppingEntryId(null);
-      setActiveOverlay(step.event);
+      setActiveOverlay({ ...step.event, durationMs: showMs });
       setOverlayStage('showing');
-      const hasMore = queueRef.current.some((s) => s.kind === 'power' || s.kind === 'dice' || s.kind === 'duel');
-      const showMs = hasMore ? 1850 : step.event.durationMs;
 
       schedule(() => {
         setOverlayStage('exiting');
@@ -479,7 +510,7 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
       schedule(() => {
         setActiveOverlay(null);
         runNextStep();
-      }, showMs + 220);
+      }, showMs + 140);
       return;
     }
 

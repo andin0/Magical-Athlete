@@ -44,7 +44,7 @@
 }
 
 .animate-dice-tumble {
-  animation: dice-tumble 0.78s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: dice-tumble 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @keyframes dice-face-shake {
@@ -105,7 +105,7 @@
 }
 
 .animate-dice-overlay-out {
-  animation: dice-overlay-out 0.28s ease-in forwards;
+  animation: dice-overlay-out 0.14s ease-in forwards;
 }
 
 @keyframes dice-burst {
@@ -205,7 +205,7 @@
 }
 
 .animate-power-card-out {
-  animation: power-card-out 0.22s ease-in forwards;
+  animation: power-card-out 0.14s ease-in forwards;
 }
 
 .bg-checkered {

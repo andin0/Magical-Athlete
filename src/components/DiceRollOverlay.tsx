@@ -98,11 +98,30 @@ export const DiceRollOverlay: React.FC<DiceRollOverlayProps> = ({
                 />
               </div>
 
-              <div className="relative z-10 h-6 flex items-center justify-center">
+              <div className="relative z-10 min-h-[24px] flex flex-col items-center justify-center gap-1">
                 {stage === 'rolling' ? (
                   <span className="text-xs font-bold text-amber-200/90 tracking-widest animate-pulse">
                     翻滚中...
                   </span>
+                ) : event.actualSteps !== undefined ? (
+                  <>
+                    <span
+                      className={`text-lg font-black tracking-wide leading-tight ${
+                        event.actualSteps > event.value
+                          ? 'text-emerald-300'
+                          : event.actualSteps < event.value
+                          ? 'text-rose-300'
+                          : 'text-white'
+                      }`}
+                    >
+                      实际移动 {event.actualSteps} 格！
+                    </span>
+                    {event.modifierFormula && (
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white/15 text-amber-200 leading-none">
+                        骰子 {event.modifierFormula} 格
+                      </span>
+                    )}
+                  </>
                 ) : (
                   <span
                     className={`text-lg font-black tracking-wide ${
@@ -113,7 +132,7 @@ export const DiceRollOverlay: React.FC<DiceRollOverlayProps> = ({
                       ? `✨ 大成功！${event.value} 点！`
                       : isOne
                       ? `😅 只有 ${event.value} 点...`
-                      : `前进 ${event.value} 点！`}
+                      : `前进 ${event.value} 格！`}
                   </span>
                 )}
               </div>
