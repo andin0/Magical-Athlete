@@ -287,11 +287,64 @@ function syncCopycatDynamic(state: GameState) {
   }
 }
 
+// ==========================================
+// CMYK Rule #8: Exact 1-Loop Infinite Loop Guard
+// ==========================================
+
+let loopGuardDepth = 0;
+let loopSeenKeys = new Set<string>();
+let loopBreakLogged = false;
+
+function withLoopGuard<T>(fn: () => T): T {
+  const isOuter = loopGuardDepth === 0;
+  if (isOuter) {
+    loopSeenKeys = new Set<string>();
+    loopBreakLogged = false;
+  }
+  loopGuardDepth += 1;
+  try {
+    return fn();
+  } finally {
+    loopGuardDepth -= 1;
+    if (loopGuardDepth === 0) {
+      loopSeenKeys.clear();
+      loopBreakLogged = false;
+    }
+  }
+}
+
+function getBoardPosSignature(state: GameState): string {
+  return state.activeRacers
+    .filter((r) => !r.eliminated && r.finishedRank === null)
+    .map((r) => `${r.entryId}@${r.position}`)
+    .sort()
+    .join(',');
+}
+
+/**
+ * Returns true if this exact (kind, subject, boardPositions) state has already occurred
+ * within the current action chain — meaning we completed 1 full loop and must stop per CMYK Rule #8.
+ */
+function hitInfiniteLoop(state: GameState, kind: string, subject: string): boolean {
+  if (loopGuardDepth === 0) return false;
+  const key = `${kind}:${subject}|${getBoardPosSignature(state)}`;
+  if (loopSeenKeys.has(key)) {
+    if (!loopBreakLogged) {
+      loopBreakLogged = true;
+      addLog(state, 'system', '🔁 检测到死循环，按 CMYK 官方规则结算 1 圈后终止！');
+    }
+    return true;
+  }
+  loopSeenKeys.add(key);
+  return false;
+}
+
 function triggerScoochers(state: GameState, sourceEntryId: string, rng: RngFn) {
   if (state.powerTriggerDepth >= 10 || isRaceFinished(state)) return;
   const scoochers = sortByPriority(state, hasAlivePower(state, 'scoocher', sourceEntryId));
   for (const sc of scoochers) {
     if (isRaceFinished(state) || sc.eliminated || sc.finishedRank !== null) break;
+    if (hitInfiniteLoop(state, 'scoocher', sc.entryId)) continue;
     state.powerTriggerDepth += 1;
     addLog(state, 'power', `${entryLabel(state, sc)} 发动【顺风蹭步】，前进 1 格！`);
     moveRacerSteps(state, sc.entryId, 1, { isMainMove: false, skipScoocher: true }, rng);
@@ -315,6 +368,7 @@ function enforceHugeBaby(state: GameState, rng: RngFn) {
         r.position === baby.position
     );
     for (const other of others) {
+      if (hitInfiniteLoop(state, 'baby', `${baby.entryId}:${other.entryId}`)) continue;
       const prevPos = other.position;
       const pushPos = Math.max(0, baby.position - 1);
       other.position = pushPos;
@@ -486,7 +540,8 @@ export function moveRacerSteps(
   entryId: string,
   delta: number,
   opts: { isMainMove?: boolean; skipScoocher?: boolean; fromTrackArrow?: boolean },
-  rng: RngFn
+  rng: RngFn,
+  afterTrackSpace?: () => void
 ) {
   const racer = state.activeRacers.find((r) => r.entryId === entryId);
   if (!racer || racer.eliminated || racer.finishedRank !== null || isRaceFinished(state)) return;
@@ -495,6 +550,14 @@ export function moveRacerSteps(
   const track = TRACKS[state.trackSide];
   const startPos = racer.position;
   const myPower = getEffectivePower(state, racer);
+
+  let firedAfterTrack = false;
+  const fireAfterTrackOnce = () => {
+    if (!firedAfterTrack && afterTrackSpace && !isRaceFinished(state)) {
+      firedAfterTrack = true;
+      afterTrackSpace();
+    }
+  };
 
   // Backward movement — Leaptoad skips occupied spaces backward too, and landing still triggers special spaces!
   if (delta < 0) {
@@ -535,9 +598,11 @@ export function moveRacerSteps(
     }
     addLog(state, 'info', `${entryLabel(state, racer)} 后退了 ${startPos - newPos} 格（当前第 ${newPos} 格）。`);
     if (newPos > 0) {
-      handleSpaceAndStopInteractions(state, racer, startPos, true, false, rng);
+      handleSpaceAndStopInteractions(state, racer, startPos, true, false, rng, fireAfterTrackOnce);
+      fireAfterTrackOnce();
     } else {
       enforceHugeBaby(state, rng);
+      fireAfterTrackOnce();
     }
     if (isLeaptoad && skippedCount > 0 && !opts.skipScoocher) {
       for (let i = 0; i < skippedCount && !isRaceFinished(state) && state.powerTriggerDepth < 10; i++) {
@@ -686,7 +751,16 @@ export function moveRacerSteps(
   }
 
   // Stop interactions & track space
-  handleSpaceAndStopInteractions(state, racer, startPos, true, opts.fromTrackArrow ?? false, rng);
+  handleSpaceAndStopInteractions(
+    state,
+    racer,
+    startPos,
+    true,
+    opts.fromTrackArrow ?? false,
+    rng,
+    fireAfterTrackOnce
+  );
+  fireAfterTrackOnce();
   syncCopycatDynamic(state);
 }
 
@@ -715,6 +789,9 @@ function handleSpaceAndStopInteractions(
       awardBronze1(state, mover.playerId, 1);
       addLog(state, 'track', `⭐ ${entryLabel(state, mover)} 停在星星格，获得 1 枚铜筹码（+1 分）！`);
     } else if (space?.effect === 'arrow' && space.arrowDelta && state.powerTriggerDepth < 8) {
+      if (hitInfiniteLoop(state, 'arrow', `${mover.entryId}@${mover.position}`)) {
+        return;
+      }
       state.powerTriggerDepth += 1;
       addLog(
         state,
@@ -822,6 +899,7 @@ function resolveDuel(state: GameState, duelist: ActiveRacer, opponent: ActiveRac
   if (duelist.eliminated || opponent.eliminated || duelist.finishedRank !== null || opponent.finishedRank !== null) {
     return;
   }
+  if (hitInfiniteLoop(state, 'duel', `${duelist.entryId}:${opponent.entryId}`)) return;
   state.powerTriggerDepth += 1;
   const r1 = rollDie(rng);
   const r2 = rollDie(rng);
@@ -1058,6 +1136,31 @@ function continueBeforeMainMove(state: GameState, entryId: string, rng: RngFn) {
   active.hasTakenFirstTurn = true;
   const power = getEffectivePower(state, active);
 
+  // Copycat tie-break prompt: when tied leaders > 1 on Copycat's turn, let Copycat pick which one to copy!
+  if (
+    active.effectiveRacerId === 'copycat' &&
+    !state.turn.preMoveDone.copycatTieAsked
+  ) {
+    state.turn.preMoveDone.copycatTieAsked = true;
+    const leaders = getCurrentLeaders(state).filter((l) => l.entryId !== active.entryId);
+    const distinctPowers = new Set(leaders.map((l) => l.effectiveRacerId));
+    if (leaders.length > 1 && distinctPowers.size > 1) {
+      state.turn.subPhase = 'RESOLVING_PROMPT';
+      state.pendingPrompts.push({
+        id: nextId('prompt'),
+        type: 'COPYCAT_TIE_PICK',
+        playerId: active.playerId,
+        entryId: active.entryId,
+        candidates: leaders.map((l) => ({
+          entryId: l.entryId,
+          racerId: l.effectiveRacerId,
+        })),
+      });
+      state.continuation = { type: 'CONTINUE_BEFORE_MAIN_MOVE', entryId: active.entryId };
+      return;
+    }
+  }
+
   // Lovable Loser: alone in last place -> +1 bronze1
   if (power === 'lovable_loser' && !state.turn.preMoveDone.lovableLoser) {
     state.turn.preMoveDone.lovableLoser = true;
@@ -1239,9 +1342,9 @@ function resolveFinalMainRoll(state: GameState, active: ActiveRacer, dieRoll: nu
   if (!state.turn || isRaceFinished(state)) return;
   const power = getEffectivePower(state, active);
 
-  // Skipper: when anyone rolls a 1 for main move, Skipper goes next!
+  // Skipper: when ANY racer (including Skipper itself) rolls a 1 for main move, Skipper goes next!
   if (dieRoll === 1) {
-    const skippers = sortByPriority(state, hasAlivePower(state, 'skipper', active.entryId));
+    const skippers = sortByPriority(state, hasAlivePower(state, 'skipper'));
     if (skippers.length > 0) {
       state.turn.skipperNextEntryId = skippers[0].entryId;
       addLog(state, 'power', `⚓ 有人掷出 1！${entryLabel(state, skippers[0])} 发动【抢占先机】，下回合立刻插队行动！`);
@@ -1304,7 +1407,6 @@ function resolveFinalMainRoll(state: GameState, active: ActiveRacer, dieRoll: nu
   let baseSteps = state.turn.alchemistUsed ? 4 : dieRoll;
   if (state.turn.rocketDoubled) {
     baseSteps *= 2;
-    active.tripped = true;
   }
 
   let mod = 0;
@@ -1344,6 +1446,17 @@ function resolveFinalMainRoll(state: GameState, active: ActiveRacer, dieRoll: nu
 
   moveRacerSteps(state, active.entryId, totalSteps, { isMainMove: true }, rng);
 
+  // Rocket Scientist trips AFTER completing its doubled main move (unless already tripped/finished/eliminated)
+  if (
+    state.turn.rocketDoubled &&
+    !isRaceFinished(state) &&
+    !active.eliminated &&
+    active.finishedRank === null &&
+    !active.tripped
+  ) {
+    active.tripped = true;
+  }
+
   if (isRaceFinished(state)) return;
 
   // If Suckerfish prompt queued during movement, resolve prompts before ending turn!
@@ -1360,8 +1473,10 @@ function finishTurnAndAdvance(state: GameState, rng: RngFn) {
   if (!state.turn || isRaceFinished(state)) return;
   const active = state.activeRacers.find((r) => r.entryId === state.turn!.activeEntryId);
 
-  // Heckler check: when another racer ends turn within 1 space of turnStartPos
-  if (active && !active.eliminated) {
+  // Heckler check: fires ONCE per turn end! (Guard with preMoveDone.hecklerChecked
+  // so resolving a Suckerfish prompt queued by Heckler's move doesn't re-trigger Heckler infinitely!)
+  if (active && !active.eliminated && !state.turn.preMoveDone.hecklerChecked) {
+    state.turn.preMoveDone.hecklerChecked = true;
     const movedDist = Math.abs(active.position - state.turn.turnStartPos);
     if (movedDist <= 1) {
       const hecklers = sortByPriority(state, hasAlivePower(state, 'heckler', active.entryId));
@@ -1423,6 +1538,15 @@ function resumeContinuation(state: GameState, rng: RngFn) {
 // ==========================================
 
 export function applyIntent(
+  currentState: GameState,
+  playerId: string,
+  intent: GameIntent,
+  rng: RngFn = Math.random
+): { state: GameState; error?: string } {
+  return withLoopGuard(() => applyIntentInner(currentState, playerId, intent, rng));
+}
+
+function applyIntentInner(
   currentState: GameState,
   playerId: string,
   intent: GameIntent,
@@ -1691,6 +1815,13 @@ function applyPromptResolution(
       const racer = state.activeRacers.find((r) => r.entryId === prompt.entryId);
       if (racer && cand) {
         racer.copiedRacerId = cand.racerId === 'copycat' ? undefined : cand.racerId;
+        if (racer.copiedRacerId) {
+          addLog(
+            state,
+            'power',
+            `🐱 ${entryLabel(state, racer)} 发动【照猫画虎】，选择复制 ${racerName(racer.copiedRacerId)} 的技能！`
+          );
+        }
       }
       return null;
     }
@@ -1867,11 +1998,17 @@ function applyPromptResolution(
           'power',
           `🐟 ${entryLabel(state, sf)} 发动【吸附搭车】，紧跟着 ${entryLabel(state, leader)} 移动到第 ${dest} 格！`
         );
-        // Move Suckerfish FIRST, then fire its Scoocher reaction BEFORE stop-space racer triggers (e.g. Romantic)
-        // so chains alternate cleanly: [Suckerfish -> Scoocher] -> [Romantic -> Scoocher] instead of [Suckerfish -> Romantic -> Scoocher -> Scoocher]!
-        warpRacerTo(state, sf.entryId, dest, rng, () => {
+        // Suckerfish MOVES (not teleports!) to the leader's position, so it hops space-by-space and
+        // respects passing powers (e.g. Banana). Fire its Scoocher reaction BEFORE stop-space triggers
+        // (e.g. Romantic) so chains alternate cleanly: [Suckerfish -> Scoocher] -> [Romantic -> Scoocher]!
+        const delta = dest - sf.position;
+        if (delta !== 0) {
+          moveRacerSteps(state, sf.entryId, delta, { isMainMove: false }, rng, () => {
+            notifyPowerTriggered(state, sf.entryId, rng);
+          });
+        } else {
           notifyPowerTriggered(state, sf.entryId, rng);
-        });
+        }
       }
       return null;
     }

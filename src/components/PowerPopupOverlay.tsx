@@ -106,9 +106,14 @@ export const PowerPopupOverlay: React.FC<PowerPopupOverlayProps> = ({
           </div>
 
           {/* Skill rule explanation for everyone */}
-          <div className="px-5 pb-4 text-[11px] leading-relaxed text-slate-300">
-            <span className="font-black text-amber-300 mr-1">效果：</span>
-            {event.description}
+          <div className="px-5 pb-3.5 flex items-end justify-between gap-2">
+            <div className="text-[11px] leading-relaxed text-slate-300">
+              <span className="font-black text-amber-300 mr-1">效果：</span>
+              {event.description}
+            </div>
+            <span className="text-[9px] font-bold text-white/45 whitespace-nowrap shrink-0">
+              点击跳过 →
+            </span>
           </div>
 
           {/* Auto-advance progress bar */}

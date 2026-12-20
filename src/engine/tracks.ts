@@ -29,7 +29,7 @@ export const TRACKS: Record<TrackSide, TrackConfig> = {
     zhName: '温和赛道 (Mild Mile)',
     description: '纯净无干扰的 30 格空白赛道，没有任何特殊格，全凭选手技能硬碰硬。',
     length: 30,
-    secondCornerIndex: 20,
+    secondCornerIndex: 15,
     spaces: buildSpaces(30, {}),
   },
   wild: {
@@ -38,7 +38,7 @@ export const TRACKS: Record<TrackSide, TrackConfig> = {
     zhName: '狂野赛道 (Wild Wilds)',
     description: '充满星星奖励、绊倒陷阱与前进/后退箭头的狂野赛道，任何方式落入特殊格都会触发！',
     length: 30,
-    secondCornerIndex: 20,
+    secondCornerIndex: 15,
     spaces: buildSpaces(30, {
       1: { effect: 'star', label: '★ +1分' },
       5: { effect: 'trip', label: '🪨 摔倒' },

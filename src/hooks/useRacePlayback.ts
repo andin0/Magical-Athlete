@@ -60,7 +60,11 @@ export type PlaybackStep =
   | { kind: 'move'; id: string; entryId: string; to: number; mode: 'hop' | 'warp' }
   | { kind: 'sync'; id: string };
 
-/** Build lookup map from Chinese power name (inside 【...】) -> RacerDefinition */
+/** Fixed, uniform durations (no dynamic shortening when queued). Users can click to dismiss anytime. */
+const POWER_POPUP_MS = 4000;
+const DICE_ROLL_MS = 700;
+const DICE_HOLD_AFTER_LAND_MS = 2000;
+const OVERLAY_EXIT_MS = 220;
 const POWER_BY_ZH_NAME: Record<string, RacerDefinition> = {};
 for (const def of Object.values(RACERS)) {
   POWER_BY_ZH_NAME[def.zhPowerName] = def;
@@ -184,7 +188,7 @@ function parseLogEntryToSteps(
           powerName: '摔倒站起',
           description: '从摔倒状态恢复站起，本回合跳过主移动！',
           detailMessage: entry.message,
-          durationMs: 2100,
+          durationMs: POWER_POPUP_MS,
           badgeLabel: '🩹 状态结算 · 起立',
         },
         effectAfter: racer ? { setTripped: { entryId: racer.entryId, value: false } } : undefined,
@@ -216,7 +220,7 @@ function parseLogEntryToSteps(
           powerName: 'TRIP! 摔倒',
           description: '停在绊倒格的选手会摔倒，跳过下一次主移动！',
           detailMessage: entry.message,
-          durationMs: 2100,
+          durationMs: POWER_POPUP_MS,
           badgeLabel: '🪨 赛道机关',
         },
         effectAfter: actor ? { setTripped: { entryId: actor.entryId, value: true } } : undefined,
@@ -237,7 +241,7 @@ function parseLogEntryToSteps(
           powerName: '星星奖励 +1分',
           description: '停在星星格可获得 1 枚 1 分铜筹码，计入最终总分！',
           detailMessage: entry.message,
-          durationMs: 2100,
+          durationMs: POWER_POPUP_MS,
           badgeLabel: '⭐ 赛道机关',
         },
       });
@@ -263,7 +267,7 @@ function parseLogEntryToSteps(
             ? `踩中前进箭头格，立即强制前进 ${absDelta} 格！`
             : `踩中后退箭头格，立即强制后退 ${absDelta} 格！`,
           detailMessage: entry.message,
-          durationMs: 2100,
+          durationMs: POWER_POPUP_MS,
           badgeLabel: isFwd ? '➡️ 赛道机关' : '⬅️ 赛道机关',
         },
       });
@@ -365,7 +369,7 @@ function parseLogEntryToSteps(
           powerName: matchedDef.zhPowerName,
           description: matchedDef.description,
           detailMessage: entry.message,
-          durationMs: 2100,
+          durationMs: POWER_POPUP_MS,
         },
         effectAfter,
       });
@@ -400,7 +404,7 @@ function parseLogEntryToSteps(
           detailMessage: `${victimDef?.emoji ?? '🤕'} ${victimDef?.zhName ?? '该选手'}${
             victimPlayer ? `(${victimPlayer.name})` : ''
           } 摔倒了！`,
-          durationMs: 2100,
+          durationMs: POWER_POPUP_MS,
           badgeLabel: '🤕 状态结算 · 摔倒',
         },
         effectAfter: victim ? { setTripped: { entryId: victim.entryId, value: true } } : undefined,
@@ -454,17 +458,6 @@ function parseLogEntryToSteps(
             mode: 'warp',
           });
         }
-      }
-    } else if (entry.message.includes('紧跟着') && actor) {
-      const sfMatch = entry.message.match(/移动到第\s*(\d+)\s*格/);
-      if (sfMatch) {
-        steps.push({
-          kind: 'move',
-          id: `${entry.id}-warp`,
-          entryId: actor.entryId,
-          to: Number(sfMatch[1]),
-          mode: 'warp',
-        });
       }
     } else if (entry.message.includes('互换位置') && actor) {
       const swapMatch = entry.message.match(/与\s*(.+?)\s*互换位置（(\d+)\s*⇄\s*(\d+)）/);
@@ -718,14 +711,13 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
         }, delay);
       });
 
-      const hasMore = queueRef.current.some((s) => s.kind !== 'sync');
-      const holdUntil = hasMore ? 1520 : 1760;
+      const holdUntil = DICE_ROLL_MS + DICE_HOLD_AFTER_LAND_MS;
 
       schedule(() => {
         setDiceDisplayValue(ev.value);
         if (ev.kind === 'duel') setDiceOpponentValue(ev.opponentValue);
         setOverlayStage('landed');
-      }, 700);
+      }, DICE_ROLL_MS);
 
       schedule(() => {
         setOverlayStage('exiting');
@@ -734,29 +726,25 @@ export function useRacePlayback(view: ClientGameView | null): RacePlaybackState 
       schedule(() => {
         setActiveOverlay(null);
         runNextStep();
-      }, holdUntil + 220);
+      }, holdUntil + OVERLAY_EXIT_MS);
       return;
     }
 
     if (step.kind === 'power') {
-      const hasMore = queueRef.current.some(
-        (s) => s.kind === 'power' || s.kind === 'dice' || s.kind === 'duel'
-      );
-      const showMs = hasMore ? 1840 : step.event.durationMs;
       activeEffectRef.current = step.effectAfter;
       setHoppingEntryId(null);
-      setActiveOverlay({ ...step.event, durationMs: showMs });
+      setActiveOverlay({ ...step.event, durationMs: POWER_POPUP_MS });
       setOverlayStage('showing');
 
       schedule(() => {
         setOverlayStage('exiting');
-      }, showMs);
+      }, POWER_POPUP_MS);
 
       schedule(() => {
         setActiveOverlay(null);
         applyPendingEffect();
         runNextStep();
-      }, showMs + 220);
+      }, POWER_POPUP_MS + OVERLAY_EXIT_MS);
       return;
     }
 

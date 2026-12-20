@@ -393,16 +393,16 @@ describe('Magical Athlete Core Engine', () => {
     expect(afterRom.activeRacers[1].position).toBe(2);
     expect(afterRom.activeRacers[2].position).toBe(1);
 
-    // 3. Blimp checks turnStartPos (not post-pre-move position) for second corner bonus
+    // 3. Blimp checks turnStartPos (not post-pre-move position) for second corner (#15) bonus
     const sBlimp = setupRacingWithRacers([
       { playerId: 'p1', racerId: 'blimp' },
       { playerId: 'p2', racerId: 'coach' },
     ]);
-    sBlimp.activeRacers[0].position = 20; // pushed onto corner 2 before roll...
-    sBlimp.turn!.turnStartPos = 19; // ...but started turn BEFORE corner 2 (< 20)!
+    sBlimp.activeRacers[0].position = 15; // pushed onto corner 2 (#15) before roll...
+    sBlimp.turn!.turnStartPos = 14; // ...but started turn BEFORE corner 2 (< 15)!
     const afterBlimp = applyIntent(sBlimp, 'p1', { type: 'ROLL_DICE' }, seqRng([d(2)])).state;
-    // 2 + 3 (before corner 2 at turn start) = 5 -> 20 + 5 = 25
-    expect(afterBlimp.activeRacers[0].position).toBe(25);
+    // 2 + 3 (before corner 2 at turn start) = 5 -> 15 + 5 = 20
+    expect(afterBlimp.activeRacers[0].position).toBe(20);
 
     // 4. Dicemonger moves +1 even when Magician rerolls
     const sDice = setupRacingWithRacers([
@@ -655,6 +655,155 @@ describe('Magical Athlete Core Engine', () => {
     moveRacerSteps(state, 'p2:legs', 4, { isMainMove: false }, seqRng([d(1)]));
     expect(state.logs.some((l) => l.message.includes('滑倒陷阱'))).toBe(false);
     expect(state.activeRacers[2].position).toBe(0);
+  });
+
+  it('triggers Heckler only ONCE per turn end even if Suckerfish follows Heckler', () => {
+    const state = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'legs' },
+      { playerId: 'p2', racerId: 'heckler' },
+      { playerId: 'p3', racerId: 'suckerfish' },
+      { playerId: 'p4', racerId: 'gunk' }, // makes roll 1 -> 0 actual move!
+    ]);
+    state.activeRacers[0].position = 5;  // legs
+    state.turn!.turnStartPos = 5;
+    state.activeRacers[1].position = 21; // heckler at #21
+    state.activeRacers[2].position = 21; // suckerfish sharing #21 with heckler!
+    state.activeRacers[3].position = 9;  // gunk
+
+    // p1 rolls 1 -> with Gunk (-1) net move = 0 -> Heckler triggers ONCE (21 -> 23) & prompts Suckerfish
+    const afterRoll = applyIntent(state, 'p1', { type: 'ROLL_DICE' }, seqRng([d(1)])).state;
+    expect(afterRoll.activeRacers[1].position).toBe(23);
+    expect(afterRoll.pendingPrompts[0]?.type).toBe('SUCKERFISH_FOLLOW');
+
+    // Suckerfish follows 21 -> 23 -> Heckler MUST NOT trigger a second time! Turn advances to p2.
+    const afterFollow = applyIntent(afterRoll, 'p3', {
+      type: 'RESOLVE_PROMPT',
+      promptId: afterRoll.pendingPrompts[0].id,
+      choice: true,
+    }).state;
+    expect(afterFollow.activeRacers[1].position).toBe(23); // still 23, NOT 25!
+    expect(afterFollow.activeRacers[2].position).toBe(23);
+    expect(afterFollow.logs.filter((l) => l.message.includes('幸灾乐祸'))).toHaveLength(1);
+    expect(afterFollow.turn?.activeEntryId).toBe('p2:heckler');
+  });
+
+  it('moves Suckerfish (does not teleport), so following past Banana trips Suckerfish', () => {
+    const state = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'legs' },
+      { playerId: 'p2', racerId: 'suckerfish' },
+      { playerId: 'p3', racerId: 'banana' },
+    ]);
+    state.activeRacers[0].position = 5; // legs at #5
+    state.activeRacers[1].position = 5; // suckerfish at #5
+    state.activeRacers[2].position = 7; // banana between #5 and #10
+
+    const rolled = applyIntent(state, 'p1', { type: 'USE_LEGS_MOVE' }).state; // legs 5 -> 10
+    expect(rolled.pendingPrompts[0]?.type).toBe('SUCKERFISH_FOLLOW');
+
+    const followed = applyIntent(rolled, 'p2', {
+      type: 'RESOLVE_PROMPT',
+      promptId: rolled.pendingPrompts[0].id,
+      choice: true,
+    }).state;
+    expect(followed.activeRacers[1].position).toBe(10);
+    expect(followed.logs.some((l) => l.message.includes('滑倒陷阱'))).toBe(true); // tripped by Banana at #7!
+    expect(followed.turn?.activeEntryId).toBe('p3:banana'); // p2's turn auto-skipped after standing up!
+  });
+
+  it('supports Skipper self-trigger on 1, Copycat tie prompt, and Rocket tripping after move', () => {
+    // 1. Skipper rolling 1 takes the next turn immediately (including its own 1)
+    const sSkip = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'skipper' },
+      { playerId: 'p2', racerId: 'coach' },
+    ]);
+    sSkip.activeRacers[1].position = 5; // coach elsewhere so no +1 bonus
+    const afterSkip = applyIntent(sSkip, 'p1', { type: 'ROLL_DICE' }, seqRng([d(1)])).state;
+    expect(afterSkip.turn?.activeEntryId).toBe('p1:skipper');
+    expect(afterSkip.activeRacers[0].position).toBe(1);
+
+    // 2. Copycat prompts COPYCAT_TIE_PICK when 2+ leaders with distinct powers are tied for 1st
+    const sCopy = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'coach' },
+      { playerId: 'p2', racerId: 'copycat' },
+      { playerId: 'p3', racerId: 'hare' },
+    ]);
+    sCopy.activeRacers[0].position = 9;  // coach at #9 (rolls 1 + coach 1 = #11, tied with hare!)
+    sCopy.activeRacers[1].position = 2;  // copycat at #2
+    sCopy.activeRacers[2].position = 11; // hare at #11 (p1 rolls 1 -> tied at #11!)
+    const afterTie = applyIntent(sCopy, 'p1', { type: 'ROLL_DICE' }, seqRng([d(1)])).state;
+    expect(afterTie.pendingPrompts[0]?.type).toBe('COPYCAT_TIE_PICK');
+    const chosen = applyIntent(afterTie, 'p2', {
+      type: 'RESOLVE_PROMPT',
+      promptId: afterTie.pendingPrompts[0].id,
+      choice: 'p3:hare',
+    }).state;
+    expect(chosen.activeRacers[1].copiedRacerId).toBe('hare');
+
+    // 3. Rocket Scientist trips AFTER moving (so passing Banana during doubled sprint still triggers Banana!)
+    const sRocket = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'rocket_scientist' },
+      { playerId: 'p2', racerId: 'banana' },
+      { playerId: 'p3', racerId: 'coach' },
+    ]);
+    sRocket.activeRacers[0].position = 1; // rocket
+    sRocket.activeRacers[1].position = 4; // banana at #4
+    const rolled = applyIntent(sRocket, 'p1', { type: 'ROLL_DICE' }, seqRng([d(3)])).state;
+    const doubled = applyIntent(rolled, 'p1', {
+      type: 'RESOLVE_PROMPT',
+      promptId: rolled.pendingPrompts[0].id,
+      choice: 'ROCKET_DOUBLE',
+    }).state;
+    expect(doubled.activeRacers[0].position).toBe(7); // 1 + 6
+    expect(doubled.logs.some((l) => l.message.includes('滑倒陷阱'))).toBe(true); // Banana triggered during sprint!
+    expect(doubled.activeRacers[0].tripped).toBe(true);
+  });
+
+  it('stops infinite loops after EXACTLY 1 cycle per CMYK Rule #8', () => {
+    // 1. Classic rulebook example: Scoocher (#9) stopping on Huge Baby (#10)
+    const s1 = setupRacingWithRacers([
+      { playerId: 'p1', racerId: 'legs' },
+      { playerId: 'p2', racerId: 'scoocher' },
+      { playerId: 'p3', racerId: 'huge_baby' },
+    ]);
+    s1.activeRacers[0].position = 0;  // legs
+    s1.activeRacers[1].position = 9;  // scoocher right behind Huge Baby
+    s1.activeRacers[2].position = 10; // huge_baby
+    const r1 = applyIntent(s1, 'p1', { type: 'USE_LEGS_MOVE' }).state;
+    expect(r1.activeRacers[1].position).toBe(9); // pushed back to #9
+    expect(r1.logs.filter((l) => l.message.includes('顺风蹭步'))).toHaveLength(1);
+    expect(r1.logs.filter((l) => l.message.includes('体型占道'))).toHaveLength(1);
+    expect(r1.logs.some((l) => l.message.includes('检测到死循环'))).toBe(true);
+
+    // 2. Duelist (#22) <-> #24 (-2 arrow) when opponent wins
+    const s2 = setupRacingWithRacers(
+      [
+        { playerId: 'p1', racerId: 'legs' },
+        { playerId: 'p2', racerId: 'duelist' },
+      ],
+      'wild'
+    );
+    s2.activeRacers[0].position = 20; // legs rolls 2 -> #22
+    s2.activeRacers[1].position = 22; // duelist at #22
+    // d(2) main roll -> 22; Duel: duelist d(1) vs legs d(6) -> legs wins (+2 -> #24 -> -2 -> #22) -> stops after 1 loop!
+    const r2 = applyIntent(s2, 'p1', { type: 'ROLL_DICE' }, seqRng([d(2), d(1), d(6)])).state;
+    expect(r2.activeRacers[0].position).toBe(22);
+    expect(r2.logs.filter((l) => l.message.includes('发起决斗'))).toHaveLength(1);
+    expect(r2.logs.some((l) => l.message.includes('检测到死循环'))).toBe(true);
+
+    // 3. Huge Baby (#12) <-> #11 (+1 arrow)
+    const s3 = setupRacingWithRacers(
+      [
+        { playerId: 'p1', racerId: 'legs' },
+        { playerId: 'p2', racerId: 'huge_baby' },
+      ],
+      'wild'
+    );
+    s3.activeRacers[0].position = 7;  // legs USE_LEGS_MOVE (+5) -> #12
+    s3.activeRacers[1].position = 12; // huge_baby at #12
+    const r3 = applyIntent(s3, 'p1', { type: 'USE_LEGS_MOVE' }).state;
+    expect(r3.activeRacers[0].position).toBe(12);
+    expect(r3.logs.filter((l) => l.message.includes('体型占道'))).toHaveLength(1);
+    expect(r3.logs.some((l) => l.message.includes('检测到死循环'))).toBe(true);
   });
 
   it('covers Egg, Twin, Genius, Rocket Scientist, Flip Flop, Blimp, Hare, Gunk, Lackey, Inchworm, Skipper, Heckler, Romantic, Suckerfish, Cheerleader, Hypnotist, Party Animal, Third Wheel, Lovable Loser', () => {
